@@ -13,6 +13,38 @@ x-vault-client-environment: &vault-client-environment
   Jwt__Issuer: ${VAULT_JWT_ISSUER:-UniComm PRO Software}
   Jwt__Audience: ${VAULT_JWT_AUDIENCE:-Service}
 
+x-router: &router-common
+  image: ${UNICNET_IMAGE_REGISTRY:-cr.yandex/crptnd7s656clrgopoav/unic-net}/router:${APP_VERSION:?Set APP_VERSION in .env}
+  restart: unless-stopped
+  environment: *vault-client-environment
+  depends_on:
+    vault:
+      condition: service_healthy
+    keycloak-init:
+      condition: service_completed_successfully
+    logger:
+      condition: service_healthy
+  healthcheck:
+    test: ["CMD-SHELL", "pidof dotnet >/dev/null"]
+    interval: 15s
+    timeout: 5s
+    retries: 12
+  networks: [unicnet]
+
+x-router-subnet: &router-subnet
+  <<: *router-common
+  # Do not fall back to the primary subnet when a profile is missing its CIDR.
+  entrypoint:
+    - /bin/sh
+    - -ec
+    - |
+      : "$${Router__Cidr:?Set the CIDR for this Router profile}"
+      if [ "$$Router__Cidr" = "$$PRIMARY_CIDR" ] || [ "$$Router__Cidr" = "$$OTHER_CIDR" ]; then
+        echo "Each Router profile needs a distinct CIDR" >&2
+        exit 1
+      fi
+      exec dotnet UnicNet.Router.dll
+
 services:
   pg:
     image: cr.yandex/crptnd7s656clrgopoav/unic-net/pg:${PG_IMAGE_TAG:-18}
@@ -388,24 +420,27 @@ services:
     networks: [unicnet]
 
   router:
-    image: ${UNICNET_IMAGE_REGISTRY:-cr.yandex/crptnd7s656clrgopoav/unic-net}/router:${APP_VERSION:?Set APP_VERSION in .env}
-    restart: unless-stopped
-    environment: *vault-client-environment
+    <<: *router-common
     deploy:
       replicas: ${ROUTER_REPLICAS:-1}
-    depends_on:
-      vault:
-        condition: service_healthy
-      keycloak-init:
-        condition: service_completed_successfully
-      logger:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD-SHELL", "pidof dotnet >/dev/null"]
-      interval: 15s
-      timeout: 5s
-      retries: 12
-    networks: [unicnet]
+
+  router-net2:
+    <<: *router-subnet
+    profiles: [router2]
+    environment:
+      <<: *vault-client-environment
+      Router__Cidr: ${ROUTER_CIDR_2:-}
+      PRIMARY_CIDR: ${ROUTER_CIDR}
+      OTHER_CIDR: ${ROUTER_CIDR_3:-}
+
+  router-net3:
+    <<: *router-subnet
+    profiles: [router3]
+    environment:
+      <<: *vault-client-environment
+      Router__Cidr: ${ROUTER_CIDR_3:-}
+      PRIMARY_CIDR: ${ROUTER_CIDR}
+      OTHER_CIDR: ${ROUTER_CIDR_2:-}
 
   syslog:
     image: ${UNICNET_IMAGE_REGISTRY:-cr.yandex/crptnd7s656clrgopoav/unic-net}/syslog:${APP_VERSION:?Set APP_VERSION in .env}
