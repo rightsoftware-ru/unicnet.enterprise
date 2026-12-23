@@ -1,2 +1,3 @@
 *.yml text eol=lf
 registry-token.txt text eol=lf
+deploy/.env.example text eol=lf
