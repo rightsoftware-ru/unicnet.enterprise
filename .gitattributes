@@ -4,4 +4,3 @@ entrypoints/*.py text eol=lf
 examples/*.env text eol=lf
 *.yml text eol=lf
 registry-token.txt text eol=lf
-deploy/1.0.3/*.patch text eol=lf whitespace=-blank-at-eol
