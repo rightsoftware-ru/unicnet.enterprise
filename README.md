@@ -4,7 +4,7 @@ UnicNet
 
 ## Развёртывание
 
-[Установка UnicNet — четыре варианта](INITIAL_DEPLOYMENT.md). Выберите [готовый файл Docker Compose](deploy) для своей инфраструктуры.
+[Установка UnicNet — четыре варианта](INITIAL_DEPLOYMENT.md). Выберите [каталог своего варианта](deploy) и скопируйте из него `docker-compose.yml`.
 
 Для Compose из корня репозитория используйте [инструкцию предыдущей поставки](DEPLOYMENT-20261222.md).
 

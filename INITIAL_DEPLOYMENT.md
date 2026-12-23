@@ -2,7 +2,7 @@
 
 Выполните общие шаги 1–2, выберите **один** вариант в разделах 3–6 и перейдите к [запуску и первому входу](#s7). Все команды выполняйте на сервере Linux в одной сессии Bash.
 
-Для каждого варианта есть отдельный [файл Docker Compose](deploy). На стенде запущен вариант 1. Для остальных проверены состав сервисов, конфигурация Compose и адреса в настройках Vault. Подключение к внешним службам требует проверки в целевом окружении.
+В [deploy](deploy) у каждого варианта свой каталог с готовым `docker-compose.yml`. На стенде запущен вариант 1. Для остальных проверены состав сервисов, конфигурация Compose и адреса в настройках Vault. Подключение к внешним службам требует проверки в целевом окружении.
 
 > Если у вас поставка с `infrastructure.json` и несколькими файлами Compose в корне репозитория, используйте [инструкцию для предыдущей поставки](DEPLOYMENT-20261222.md). Переход с неё на новую схему требует отдельного плана миграции.
 
@@ -26,10 +26,10 @@
 
 | Вариант | PostgreSQL | Keycloak | Что подготовить заранее | Файл Compose |
 |---|---|---|---|---|
-| [1](#s3) | Встроенный | Встроенный | Сервер для всех компонентов | [compose.full.yml](deploy/compose.full.yml) |
-| [2](#s4) | Внешний | Встроенный | Базу для приложения, Vault и Keycloak | [compose.external-postgres.yml](deploy/compose.external-postgres.yml) |
-| [3](#s5) | Встроенный | Внешний | Realm и клиент для UnicNet | [compose.external-keycloak.yml](deploy/compose.external-keycloak.yml) |
-| [4](#s6) | Внешний | Внешний | Базу для приложения и Vault, realm и клиент | [compose.external-both.yml](deploy/compose.external-both.yml) |
+| [1](#s3) | Встроенный | Встроенный | Сервер для всех компонентов | [full/docker-compose.yml](deploy/full/docker-compose.yml) |
+| [2](#s4) | Внешний | Встроенный | Базу для приложения, Vault и Keycloak | [external-postgres/docker-compose.yml](deploy/external-postgres/docker-compose.yml) |
+| [3](#s5) | Встроенный | Внешний | Realm и клиент для UnicNet | [external-keycloak/docker-compose.yml](deploy/external-keycloak/docker-compose.yml) |
+| [4](#s6) | Внешний | Внешний | Базу для приложения и Vault, realm и клиент | [external-both/docker-compose.yml](deploy/external-both/docker-compose.yml) |
 
 Во всех вариантах nginx принимает запросы браузера. Сервисы UnicNet получают настройки из Vault. Задание `vault-init` записывает параметры подключения, лицензию и подсеть. Задание `keycloak-init` подготавливает доступ пользователей. Отдельные установочные скрипты на сервере не нужны.
 
@@ -53,7 +53,7 @@
 <a id="archive"></a>
 ### 2.1. Проверка и распаковка
 
-Создайте отдельный каталог вне рабочей копии Git. Поместите в него один архив поставщика `unicnet-*.tar.gz` и соседний файл `.sha256`. Из таблицы в разделе 1 скачайте один файл Compose кнопкой **Download raw file** и сохраните рядом с архивом под исходным именем. Убедитесь, что выбранный файл совместим с вашей поставкой.
+Создайте отдельный каталог вне рабочей копии Git. Поместите в него один архив поставщика `unicnet-*.tar.gz` и соседний файл `.sha256`. Рядом с архивом разместите каталог `deploy` из репозитория. Достаточно одного выбранного подкаталога. Если скачиваете файл через **Download raw file** по ссылке из [таблицы](#variants), сохраните его по указанному пути внутри `deploy`. Например, для варианта 2 путь относительно каталога с архивом будет `deploy/external-postgres/docker-compose.yml`. Убедитесь, что выбранный файл совместим с вашей поставкой.
 
 ```bash
 docker --version
@@ -124,11 +124,11 @@ docker login --username oauth --password-stdin cr.yandex < /secure/registry-toke
 
 В этом варианте Compose создаст контейнеры `pg` и `keycloak`. Данные обеих служб сохраняются в томе `postgres-data`.
 
-Скопируйте [compose.full.yml](deploy/compose.full.yml) из каталога с архивом. Если команда завершилась ошибкой, проверьте путь к файлу до продолжения.
+Скопируйте [deploy/full/docker-compose.yml](deploy/full/docker-compose.yml) в каталог установки. Если команда завершилась ошибкой, проверьте путь к файлу до продолжения.
 
 ```bash
-cp ../compose.full.yml docker-compose.yml &&
-  cmp ../compose.full.yml docker-compose.yml
+cp ../deploy/full/docker-compose.yml docker-compose.yml &&
+  cmp ../deploy/full/docker-compose.yml docker-compose.yml
 ```
 
 **PostgreSQL.** Укажите имя новой базы, пользователя и отдельный случайный пароль. При первом запуске `pg` создаст базу.
@@ -156,11 +156,11 @@ KEYCLOAK_ADMIN_PASSWORD=<новый пароль Keycloak>
                   UnicNet → keycloak:8080 → внешний PostgreSQL
 ```
 
-Скопируйте [compose.external-postgres.yml](deploy/compose.external-postgres.yml) из каталога с архивом. Если команда завершилась ошибкой, проверьте путь к файлу до продолжения.
+Скопируйте [deploy/external-postgres/docker-compose.yml](deploy/external-postgres/docker-compose.yml) в каталог установки. Если команда завершилась ошибкой, проверьте путь к файлу до продолжения.
 
 ```bash
-cp ../compose.external-postgres.yml docker-compose.yml &&
-  cmp ../compose.external-postgres.yml docker-compose.yml
+cp ../deploy/external-postgres/docker-compose.yml docker-compose.yml &&
+  cmp ../deploy/external-postgres/docker-compose.yml docker-compose.yml
 ```
 
 **PostgreSQL.** Подготовьте пустую выделенную базу (ориентир поставки — PostgreSQL 18). Назначьте пользователя владельцем базы с правом создавать схемы и объекты для `unicomm` и `un`, а также таблицы Keycloak в `public`. Разрешите подключение с адреса сервера в `pg_hba.conf`. Используйте имя из сертификата сервера и цепочку, которой доверяют контейнеры .NET и Java. В Compose включена проверка сертификата PostgreSQL и имени сервера. Добавьте `POSTGRES_HOST` и `POSTGRES_PORT` в `.env`.
@@ -196,11 +196,11 @@ psql "host=db.example.org port=5432 dbname=unicnet user=unicnet sslmode=verify-f
                   UnicNet → внешний Keycloak → собственная БД
 ```
 
-Скопируйте [compose.external-keycloak.yml](deploy/compose.external-keycloak.yml) из каталога с архивом. Если команда завершилась ошибкой, проверьте путь к файлу до продолжения.
+Скопируйте [deploy/external-keycloak/docker-compose.yml](deploy/external-keycloak/docker-compose.yml) в каталог установки. Если команда завершилась ошибкой, проверьте путь к файлу до продолжения.
 
 ```bash
-cp ../compose.external-keycloak.yml docker-compose.yml &&
-  cmp ../compose.external-keycloak.yml docker-compose.yml
+cp ../deploy/external-keycloak/docker-compose.yml docker-compose.yml &&
+  cmp ../deploy/external-keycloak/docker-compose.yml docker-compose.yml
 ```
 
 **PostgreSQL.** Укажите имя новой базы, пользователя и отдельный случайный пароль. При первом запуске `pg` создаст базу.
@@ -236,11 +236,11 @@ curl -fsS https://sso.example.org/realms/unicnet/.well-known/openid-configuratio
                   UnicNet → внешний Keycloak → собственная БД
 ```
 
-Скопируйте [compose.external-both.yml](deploy/compose.external-both.yml) из каталога с архивом. Если команда завершилась ошибкой, проверьте путь к файлу до продолжения.
+Скопируйте [deploy/external-both/docker-compose.yml](deploy/external-both/docker-compose.yml) в каталог установки. Если команда завершилась ошибкой, проверьте путь к файлу до продолжения.
 
 ```bash
-cp ../compose.external-both.yml docker-compose.yml &&
-  cmp ../compose.external-both.yml docker-compose.yml
+cp ../deploy/external-both/docker-compose.yml docker-compose.yml &&
+  cmp ../deploy/external-both/docker-compose.yml docker-compose.yml
 ```
 
 **PostgreSQL.** Подготовьте пустую выделенную базу (ориентир поставки — PostgreSQL 18). Назначьте пользователя владельцем базы с правом создавать схемы и объекты для `unicomm` и `un`. Разрешите подключение с адреса сервера в `pg_hba.conf`. Используйте имя из сертификата сервера и цепочку, которой доверяют контейнеры .NET. В Compose включена проверка сертификата PostgreSQL и имени сервера. Добавьте `POSTGRES_HOST` и `POSTGRES_PORT` в `.env`.
@@ -328,7 +328,7 @@ docker compose exec -T nginx nginx -t &&
 
 1. Сделайте согласованную резервную копию БД, данных Keycloak, постоянных томов, `.env`, сертификатов и применённого Compose. Для внешних служб согласуйте восстановление с их владельцами. Сохраните имя проекта из `docker compose ls`.
 2. Распакуйте поставку в новый каталог. Перенесите настройки, адреса, лицензию, пароли и ключи, включая `VAULT_KEY`, а также оба PEM-файла для HTTPS. Сохраните параметры образов нового архива и прежнее имя проекта (`COMPOSE_PROJECT_NAME`), чтобы подключить существующие тома.
-3. Скопируйте совместимый файл Compose для того же варианта под именем `docker-compose.yml`, как в разделах 3–6. Сверьте изменения до запуска. Перенос базы или realm на другой сервер требует отдельной миграции данных.
+3. Скопируйте совместимый файл Compose для того же варианта в каталог установки, как в разделах 3–6. Сверьте изменения до запуска. Перенос базы или realm на другой сервер требует отдельной миграции данных.
 4. Проверьте набор параметров Vault. При повторном запуске `vault-init` удаляет у выбранного владельца отсутствующие в его конфигурации ключи, кроме `AssistantActiveSettingsV1`. Для изменения подсети обновите `ROUTER_CIDR`, повторите запуск из раздела 7 и проверьте работу router с новой подсетью.
 5. Повторите [запуск и приёмку](#s7). Существующий realm сохраняется. Изменение паролей в `.env` само по себе не меняет пароли уже созданных пользователей PostgreSQL и Keycloak. Для отката восстановите совместимые данные и конфигурацию из одной резервной копии.
 
@@ -345,7 +345,7 @@ docker compose logs --tail=100 vault backend frontend nginx
 
 | Симптом | Что проверить |
 |---|---|
-| В списке лишние или отсутствующие сервисы | Сверьте имя скачанного файла с таблицей в разделе 1. Проверьте текущий каталог, содержимое `docker-compose.yml` и переменную `COMPOSE_FILE` |
+| В списке лишние или отсутствующие сервисы | Сверьте подкаталог в `deploy` с таблицей в разделе 1. Проверьте текущий каталог, содержимое `docker-compose.yml` и переменную `COMPOSE_FILE` |
 | `unauthorized` при скачивании | Повторите вход в `cr.yandex` под тем же пользователем Linux и проверьте доступ к перечисленным образам |
 | Vault не готов | Проверьте доступность PostgreSQL, права на схемы, DNS-имя и доверие к цепочке сертификатов внутри контейнеров |
 | `vault-init` завершился с ошибкой | Проверьте лицензию, `VAULT_BOOTSTRAP_KEY`, `VAULT_JWT_SIGNING_KEY`, владельца и `ROUTER_CIDR` |
