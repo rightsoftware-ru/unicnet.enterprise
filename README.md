@@ -12,7 +12,7 @@
 
 Файлы Docker Compose находятся в каталоге [deploy](deploy).
 
-Во всех вариантах можно [запустить несколько Router в одной подсети](INITIAL_DEPLOYMENT.md#replicas) или [назначить отдельный Router каждой из трёх подсетей](INITIAL_DEPLOYMENT.md#subnets).
+Во всех вариантах можно [запустить несколько Router в одной подсети](INITIAL_DEPLOYMENT.md#replicas) или [назначить отдельный Router каждой подсети](INITIAL_DEPLOYMENT.md#subnets). Для первых трёх сетей достаточно настроить `.env`. Для следующих [добавьте сервисы в Compose](INITIAL_DEPLOYMENT.md#add-router).
 
 ## Руководство пользователя
 
