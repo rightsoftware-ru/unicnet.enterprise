@@ -1,1 +1,2 @@
 entrypoints/*.sh text eol=lf
+entrypoints/*.py text eol=lf

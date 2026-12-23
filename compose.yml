@@ -6,6 +6,7 @@ x-job: &job
   restart: "no"
   volumes:
     - init-state:/state
+    - ./entrypoints/bootstrap.py:/opt/unicnet/bootstrap.py:ro
   extra_hosts: ["host.docker.internal:host-gateway"]
 
 x-app: &app
@@ -31,6 +32,7 @@ services:
       UNICNET_KC_MODE: external
     volumes:
       - init-state:/state
+      - ./entrypoints/bootstrap.py:/opt/unicnet/bootstrap.py:ro
       - pg-config:/configs/pg
       - keycloak-config:/configs/keycloak
       - vault-config:/configs/vault
@@ -65,6 +67,8 @@ services:
   init:
     <<: *job
     command: ["init"]
+    environment:
+      UNICNET_CIDR: ${UNICNET_CIDR:?Set UNICNET_CIDR}
     depends_on:
       vault: {condition: service_healthy}
 
@@ -95,6 +99,8 @@ services:
 
   router:
     <<: *app
+    labels:
+      unicnet.router.cidr: ${UNICNET_CIDR:?Set UNICNET_CIDR}
     image: cr.yandex/crpi5ll6mqcn793fvu9i/unic/unicnetrouter:${UNICNET_IMAGE_TAG:-rc-init-test-20261026}
     command: ["UnicNet.Router.dll"]
     volumes: ["router-config:/run/unicnet:ro", "./entrypoints/app.sh:/entrypoints/app.sh:ro"]

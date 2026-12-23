@@ -147,11 +147,11 @@ UNICNET_CIDR=198.51.100.0/24
 
 Для вариантов 2–4 откройте `infrastructure.json` и замените значения примера реквизитами внешних служб. Порядок подготовки базы, права и варианты realm описаны в [подключении внешних служб](docs/EXTERNAL-SERVICES.md). Пароли вводите только в локальный файл на сервере.
 
-Скопируйте `license.txt` в папку с `compose.yml`. Создайте файл настроек интерфейса, если его ещё нет:
+Создайте файл настроек интерфейса, если его ещё нет:
 
 ```sh
 test -e frontend-settings.json || cp frontend-settings.example.json frontend-settings.json
-chmod 600 .env infrastructure.json license.txt
+chmod 600 .env infrastructure.json
 ```
 
 Пароли встроенных служб и ключи будут созданы автоматически. Не редактируйте `frontend-settings.json`: его заполнит приложение.
@@ -161,19 +161,33 @@ chmod 600 .env infrastructure.json license.txt
 
 Команды одинаковы для всех четырёх вариантов. Выполняйте их по очереди. При ошибке сначала устраните её.
 
-**Без действующей лицензии UnicNet работать не будет. Перед запуском положите выданный поставщиком `license.txt` рядом с `compose.yml`. Токен скачивания образов не заменяет лицензию.**
+<a id="registry-login"></a>
+### 4.1. Войти в cr.yandex и скачать образы
+
+Образы можно скачать до получения лицензии. В каталоге с `compose.yml` должен быть отдельный файл `registry-token.txt`. Он содержит только токен для скачивания образов в одной строке, без кавычек и команды входа. Для входа используйте имя `oauth`. Параметр `--password-stdin` позволяет передать токен из файла, не вводя его в командной строке.
 
 ```sh
 chmod 600 registry-token.txt
 docker login --username oauth --password-stdin cr.yandex < registry-token.txt
+```
+
+После сообщения `Login Succeeded` проверьте конфигурацию и скачайте образы под тем же пользователем ОС. При успешной проверке `config --quiet` ничего не выводит. При ошибке входа см. [замену токена](docs/OPERATIONS.md#registry-token).
+
+```sh
 docker compose config --quiet
 docker compose pull
+```
+
+### 4.2. Запустить UnicNet с лицензией
+
+**Для запуска нужна действующая лицензия.** Положите выданный поставщиком файл `license.txt` рядом с `compose.yml`. Он нужен первому контейнеру `prepare`, от которого зависит запуск остальных служб.
+
+```sh
+chmod 600 license.txt
 docker compose up -d
 ```
 
 Настройки `.env`, `infrastructure.json`, `frontend-settings.json` и `license.txt` должны находиться рядом с `compose.yml`; они не входят в Git.
-
-Команда входа читает токен из `registry-token.txt`; успешный вход сопровождается `Login Succeeded`. Проверка `config --quiet` при успехе ничего не выводит. Скачивание и первый запуск могут занять несколько минут. Порядок [замены токена](docs/OPERATIONS.md#registry-token) описан отдельно.
 
 <a id="login"></a>
 ## 5. Проверить результат и войти
@@ -195,7 +209,13 @@ UnicNet готов: HTTP, первый вход и закрытый bootstrap п
 
 При `Created` или `health: starting` подождите и повторите проверку. `unhealthy`, перезапуски и ненулевые коды завершения означают ошибку. Команда `docker compose wait verify` здесь не используется.
 
-Получите реквизиты первого входа:
+Для первого входа используйте логин `admin`. Чтобы посмотреть случайный пароль в поле `password` без сохранения копии, выполните в приватном терминале сервера в каталоге с `compose.yml`:
+
+```sh
+docker compose cp prepare:/state/initial-admin.json - | tar -xO
+```
+
+Файл содержит начальный пароль. После смены пароля файл не обновляется. Не отправляйте вывод в чат или поддержку. Если нужна локальная копия, выполните:
 
 ```sh
 docker compose cp prepare:/state/initial-admin.json ./initial-admin.json
@@ -219,6 +239,8 @@ chmod 600 initial-admin.json
 
 <a id="restart"></a>
 ## 6. Остановка и повторный запуск
+
+Чтобы изменить только `UNICNET_CIDR` после установки, следуйте [инструкции по смене сети Router](docs/OPERATIONS.md#router-cidr). Для этого не нужно останавливать весь стенд.
 
 Остановить службы с сохранением данных:
 
