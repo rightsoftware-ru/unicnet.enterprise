@@ -359,8 +359,8 @@ services:
     image: ${UNICNET_IMAGE_REGISTRY:-cr.yandex/crptnd7s656clrgopoav/unic-net}/router:${APP_VERSION:?Set APP_VERSION in .env}
     restart: unless-stopped
     environment: *vault-client-environment
-    ports:
-      - "30115:8080"
+    deploy:
+      replicas: ${ROUTER_REPLICAS:-1}
     depends_on:
       vault:
         condition: service_healthy
