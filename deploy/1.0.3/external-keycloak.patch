@@ -1,0 +1,113 @@
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -31,32 +31,11 @@
+       retries: 12
+     networks: [unicnet]
+ 
+-  keycloak:
+-    image: cr.yandex/crptnd7s656clrgopoav/unic-net/keycloak:${KEYCLOAK_IMAGE_TAG:-26.7.0}
+-    restart: unless-stopped
+-    command: start
+-    environment:
+-      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:?Set KEYCLOAK_ADMIN in .env}
+-      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?Set KEYCLOAK_ADMIN_PASSWORD in .env}
+-      KC_DB: postgres
+-      KC_DB_URL: jdbc:postgresql://pg:5432/${POSTGRES_DB}
+-      KC_DB_USERNAME: ${POSTGRES_USER}
+-      KC_DB_PASSWORD: ${POSTGRES_PASSWORD}
+-      KC_HTTP_ENABLED: "true"
+-      KC_HEALTH_ENABLED: "true"
+-      KC_HOSTNAME: ${KEYCLOAK_PUBLIC_URL:?Set KEYCLOAK_PUBLIC_URL in .env}
+-    ports:
+-      - "8095:8080"
+-    depends_on:
+-      pg:
+-        condition: service_healthy
+-    networks: [unicnet]
+-
+   keycloak-init:
+     image: ${INIT_IMAGE:-cr.yandex/crptnd7s656clrgopoav/unic-net/python:3.13-alpine}
+     restart: "no"
+     environment:
+-      KEYCLOAK_URL: http://keycloak:8080
++      KEYCLOAK_URL: ${KEYCLOAK_PUBLIC_URL:?Set KEYCLOAK_PUBLIC_URL}
+       UNICNET_ADMIN_USERNAME: ${UNICNET_ADMIN_USERNAME:-}
+       UNICNET_ADMIN_PASSWORD: ${UNICNET_ADMIN_PASSWORD:-}
+       KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN:?Set KEYCLOAK_ADMIN in .env}
+@@ -81,6 +60,8 @@
+             "username": os.environ["KEYCLOAK_ADMIN"],
+             "password": os.environ["KEYCLOAK_ADMIN_PASSWORD"],
+         }).encode()
++        if not base_url.startswith("https://"):
++            raise ValueError("External Keycloak requires HTTPS")
+         token_url = f"{base_url}/realms/master/protocol/openid-connect/token"
+ 
+         for attempt in range(90):
+@@ -103,24 +84,13 @@
+ 
+         headers = {"Authorization": f"Bearer {token}"}
+         realm_url = f"{base_url}/admin/realms/{urllib.parse.quote(realm_name, safe='')}"
+-        try:
+-            request = urllib.request.Request(realm_url, headers=headers)
+-            with urllib.request.urlopen(request, timeout=15):
+-                pass
+-            print(f"Keycloak realm '{realm_name}' already exists")
+-        except urllib.error.HTTPError as error:
+-            if error.code != 404:
+-                raise
+-            headers["Content-Type"] = "application/json"
+-            request = urllib.request.Request(
+-                f"{base_url}/admin/realms",
+-                data=json.dumps(realm).encode(),
+-                headers=headers,
+-                method="POST",
+-            )
+-            with urllib.request.urlopen(request, timeout=30):
+-                pass
+-            print(f"Keycloak realm '{realm_name}' created")
++        # The external realm must be provisioned by its owner.
++        request = urllib.request.Request(realm_url + "/clients?clientId=FrontUiV2", headers=headers)
++        with urllib.request.urlopen(request, timeout=15) as response:
++            clients = json.load(response)
++        if not any(c.get("clientId") == "FrontUiV2" and c.get("enabled")
++                   and c.get("directAccessGrantsEnabled") for c in clients):
++            raise RuntimeError("Check external realm and FrontUiV2 direct access grants")
+ 
+         username = os.environ.get("UNICNET_ADMIN_USERNAME", "").strip()
+         password = os.environ.get("UNICNET_ADMIN_PASSWORD", "")
+@@ -173,9 +143,6 @@
+         user_id = location.rstrip("/").rsplit("/", 1)[-1]
+         admin_api("/users/" + user_id + "/role-mappings/realm", "POST", [role])
+         print("Created UnicNet administrator")
+-    depends_on:
+-      keycloak:
+-        condition: service_started
+     networks: [unicnet]
+ 
+   vault:
+@@ -212,6 +179,7 @@
+       VAULT_URL: http://vault:8080
+       VAULT_BOOTSTRAP_KEY: *bootstrap-key
+       VAULT_KEY: ${VAULT_KEY:-local}
++      KEYCLOAK_URL: ${KEYCLOAK_PUBLIC_URL:?Set KEYCLOAK_PUBLIC_URL}
+       POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
+       POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
+       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+@@ -259,7 +227,7 @@
+             "Backend__Url": "http://backend:8080/",
+             "SysLog__Url": "http://syslog:8080/",
+             "Router__Cidr": os.environ["ROUTER_CIDR"],
+-            "Keycloak__Url": "http://keycloak:8080/",
++            "Keycloak__Url": os.environ["KEYCLOAK_URL"].rstrip("/") + "/",
+             "Keycloak__ClientId": "FrontUiV2",
+             "Keycloak__Realm": realm_name,
+             "Keycloak__Admin__Username": os.environ["KEYCLOAK_ADMIN"],
+@@ -448,8 +416,6 @@
+         condition: service_healthy
+       syslog:
+         condition: service_healthy
+-      keycloak:
+-        condition: service_started
+       keycloak-init:
+         condition: service_completed_successfully
+     healthcheck:

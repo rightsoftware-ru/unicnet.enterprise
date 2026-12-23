@@ -20,7 +20,7 @@
 ## Файлы в репозитории
 
 - `README.md` — описание продукта, статус пилотной поставки и порядок получения доступа.
-- `INITIAL_DEPLOYMENT.md` — основная инструкция установки на Linux с четырьмя вариантами развёртывания.
+- `DEPLOYMENT-20261222.md` — основная инструкция установки на Linux с четырьмя вариантами развёртывания.
 - `User.Guide.UnicNet.v1.9.pdf` и `User.Guide.UnicNet.v1.9.docx` — руководство по использованию продукта.
 - `compose.yml`, `compose.pg.yml`, `compose.keycloak.yml` — состав служб и зависимости запуска.
 - `.env.example` и `infrastructure.example.json` — настройки варианта со встроенными PostgreSQL и Keycloak.
