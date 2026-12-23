@@ -1,6 +1,2 @@
-entrypoints/*.sh text eol=lf
-entrypoints/*.py text eol=lf
-.env.example text eol=lf
-examples/*.env text eol=lf
 *.yml text eol=lf
 registry-token.txt text eol=lf
