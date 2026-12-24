@@ -1,297 +1,794 @@
-# Первоначальное развёртывание UnicNet
+# Установка и эксплуатация UnicNet
 
-Инструкция для развёртывания на одном Linux-хосте с Docker Engine 24+ и Compose v2. Рабочий каталог — корень репозитория (на стенде обычно `/opt/unicnet.enterprise`).
+Руководство для администратора Linux. Для новой установки выполните разделы 1–3, выберите **один** вариант из разделов 4–7 и перейдите к запуску и первому входу. Для действующей системы откройте [раздел 10](#s10).
 
 ## Оглавление
 
-- [Требования](#требования)
-- [Состав поставки](#состав-поставки)
-- [Архитектура](#архитектура)
-- [Подготовка окружения](#подготовка-окружения)
-- [Автоматическая установка](#автоматическая-установка)
-- [Ручная установка](#ручная-установка)
-- [Проверка после установки](#проверка-после-установки)
-- [Лицензия](#лицензия)
-- [Обновление образов](#обновление-образов)
+1. [Архитектура, состав и выбор варианта](#s1)
+2. [Системные требования и порты](#s2)
+3. [Подготовка к установке](#s3) · [Образы из архива](#archive) · [OAuth](#registry) · [Файл .env](#env) · [Лицензия](#license-setup) · [HTTPS](#tls) · [Vault](#vault)
+4. [Вариант 1. Встроенные PostgreSQL и Keycloak](#s4)
+5. [Вариант 2. Внешний PostgreSQL и встроенный Keycloak](#s5)
+6. [Вариант 3. Встроенный PostgreSQL и внешний Keycloak](#s6)
+7. [Вариант 4. Внешние PostgreSQL и Keycloak](#s7)
+8. [Запуск и проверка сервисов](#s8)
+9. [Первый вход и проверка доступа](#s9)
+10. [Эксплуатация](#s10) · [Реплики Router](#replicas) · [Разные подсети](#subnets) · [Четвёртая и следующие подсети](#add-router) · [CIDR](#cidr) · [Пароли](#passwords) · [Лицензия](#license) · [Обновление](#update) · [Резервная копия и восстановление](#backup)
+11. [Диагностика](#s11)
 
-## Требования
+<a id="s1"></a>
+## 1. Общие сведения
 
-| Компонент | Версия / условие |
+### 1.1. Архитектура
+
+Во всех вариантах nginx принимает запросы браузера. Сервисы UnicNet получают настройки из Vault. Задание `vault-init` записывает параметры подключения, лицензию и подсеть. Задание `keycloak-init` подготавливает доступ пользователей.
+
+PostgreSQL хранит данные приложения и Vault. Встроенный Keycloak использует ту же базу. Внешним Keycloak и его хранилищем управляет администратор службы идентификации. Сервис router работает с подсетью устройств, syslog принимает события, logger ведёт журнал.
+
+### 1.2. Что подготовить
+
+| Источник | Что понадобится |
 |---|---|
-| ОС | Linux, Ubuntu 22.04 / 24.04 LTS |
-| Docker Engine | 24+ |
-| Docker Compose | v2 (`docker compose`) |
-| Утилиты | `curl`, `jq`, `python3` |
-| Права | пользователь в группе `docker` |
-| Сеть | доступ к `cr.yandex` (образы) и `license.unic.chat` (лицензия) |
+| Поставщик UnicNet | Лицензия, версия образов и, для автономной установки, архив с образами Docker |
+| Корень репозитория | [registry-token.txt](registry-token.txt) — OAuth-токен для скачивания образов через интернет |
+| [Каталог deploy](deploy) | [Шаблон .env](deploy/.env.example) и один `docker-compose.yml` для выбранного варианта |
+| Администратор UnicNet | Рабочий файл `.env`, который вы создаёте самостоятельно по шаблону |
+| Администратор инфраструктуры | DNS-имена, сертификаты, подсеть устройств и доступ к выбранным внешним службам |
 
-Образы по умолчанию: PostgreSQL `18`, Keycloak `26.7.0`, приложения UnicNet `20260825-767ceff843ca` (тег `UNICNET_IMAGE_TAG`). Для первого запуска используйте фиксированный тег, не плавающий `prod`.
+<a id="variants"></a>
+### 1.3. Выбор варианта
 
-## Состав поставки
+Встроенную службу запускает Compose. Внешнюю службу подготовьте до запуска UnicNet. Если обе службы нужно установить на сервере UnicNet, выберите вариант 1.
 
-| Файл / каталог | Назначение |
+| Вариант | PostgreSQL | Keycloak | Что подготовить заранее | Файл Compose |
+|---|---|---|---|---|
+| [1](#s4) | Встроенный | Встроенный | Сервер для всех компонентов | [full/docker-compose.yml](deploy/full/docker-compose.yml) |
+| [2](#s5) | Внешний | Встроенный | Базу для приложения, Vault и Keycloak | [external-postgres/docker-compose.yml](deploy/external-postgres/docker-compose.yml) |
+| [3](#s6) | Встроенный | Внешний | Realm и клиент для UnicNet | [external-keycloak/docker-compose.yml](deploy/external-keycloak/docker-compose.yml) |
+| [4](#s7) | Внешний | Внешний | Базу для приложения и Vault, realm и клиент | [external-both/docker-compose.yml](deploy/external-both/docker-compose.yml) |
+
+<a id="s2"></a>
+## 2. Системные требования
+
+### 2.1. Согласование ресурсов сервера
+
+**До установки согласуйте с поставщиком UnicNet количество ядер процессора, объём оперативной памяти и дискового пространства.** Сообщите, где будут размещены PostgreSQL и Keycloak, сколько устройств и пользователей планируется, как часто опрашиваются устройства и сколько времени нужно хранить события. Отдельно предусмотрите место для резервных копий.
+
+Сравните ресурсы сервера с согласованными значениями.
+
+```bash
+uname -m
+nproc
+free -h
+df -h
+```
+
+### 2.2. Программное обеспечение
+
+Нужны Linux x86-64, Docker Engine 24 или новее с плагином Docker Compose v2, Bash, OpenSSL, tar, sha256sum, cmp и curl. Для проверки внешней БД используйте клиент psql. Выполняйте команды в одной сессии Bash под пользователем с доступом к Docker.
+
+### 2.3. Сетевые требования
+
+Проверьте свободные порты командой `sudo ss -lntup`. Ограничьте входящий трафик средствами сетевого экрана с учётом публикации портов Docker.
+
+| Порты сервера | Назначение |
 |---|---|
-| `compose.yml` | описание стека Docker Compose |
-| `.env.example` | шаблон переменных окружения |
-| `install.sh` | автоматическая установка и обновление |
-| `bootstrap-vault.sh` | загрузка секретов в Unic.Vault |
-| `vault-values.example.json` | шаблон конфигурации для Vault |
-| `keycloak-import/unicnet-realm.json` | realm `unicnet` (клиент, группы, пользователи) |
-| `diagrams/` | схемы архитектуры и процесса установки |
+| TCP 80, 443 | nginx, доступ пользователей по адресу `ROOT_URL` |
+| TCP 8095 | Встроенный Keycloak, только варианты 1 и 2 |
+| TCP 8082, 8001, 30111 | Служебные интерфейсы logger, syslog и backend. Ограничьте доступ |
+| UDP 514, TCP и UDP 601, TCP 6514 | Приём событий от разрешённых источников |
+| TCP 8080, 8200 на 127.0.0.1 | frontend и Vault, доступны с самого сервера |
 
-Диаграммы: [architecture.svg](diagrams/architecture.svg), [install-flow.svg](diagrams/install-flow.svg); исходники [architecture.mmd](diagrams/architecture.mmd), [install-flow.mmd](diagrams/install-flow.mmd).
+Для скачивания образов по OAuth разрешите доступ к `cr.yandex` по HTTPS. При загрузке из архива доступ к реестру не требуется. Для внешних служб проверьте DNS и доступ из сети контейнеров к PostgreSQL (обычно TCP 5432) и Keycloak (обычно TCP 443). Встроенный PostgreSQL доступен внутри сети Compose.
 
-## Архитектура
+<a id="s3"></a>
+## 3. Подготовка к установке
 
-```mermaid
-flowchart TB
-  browser[Browser]
-  subgraph host["Host"]
-    front["Frontend :8080"]
-    back["Backend :30111"]
-    router["Router :30115"]
-    syslog["SysLog :8001 / 514 UDP"]
-    logger["Logger :8082"]
-    vault["Vault 127.0.0.1:8200"]
-    kc["Keycloak :8095"]
-    pg[("PostgreSQL 18")]
-  end
-  license["license.unic.chat"]
-  devices[Network devices]
-  browser --> front
-  browser --> kc
-  front --> back
-  front --> vault
-  front --> license
-  back --> vault
-  back --> logger
-  back --> router
-  back --> syslog
-  back --> kc
-  back --> pg
-  vault --> pg
-  kc --> pg
-  logger --> pg
-  syslog --> pg
-  router --> devices
-  devices --> syslog
+### 3.1. Подготовка рабочего каталога
+
+Скопируйте [deploy](deploy) на сервер. Для выбранного варианта достаточно файла `deploy/.env.example` и одного подкаталога с `docker-compose.yml` из [таблицы](#variants). Для установки через интернет также скопируйте [registry-token.txt](registry-token.txt) из корня репозитория на сервер рядом с каталогом `deploy/`. При переносе проверьте, что скрытый файл `.env.example` также скопирован.
+
+Выполните команды из каталога, в котором находится `deploy/`. Для новой установки создайте рядом отдельный каталог `unicnet/`. Если он уже существует, выберите другое имя, чтобы сохранить действующие настройки.
+
+```bash
+umask 077
+test -f deploy/.env.example &&
+  mkdir unicnet &&
+  cd unicnet &&
+  mkdir certs &&
+  cp ../deploy/.env.example .env &&
+  chmod 600 .env
 ```
 
-- **PostgreSQL 18** — единое хранилище данных.
-- **Unic.Vault** — секреты и конфигурация приложений.
-- **Keycloak** — аутентификация; realm `unicnet` импортируется при старте.
-- **Frontend, Backend, Router, Logger, SysLog** — сервисы UnicNet.
+Проверьте результат командой `ls -la`. В каталоге `unicnet/` должны быть `.env` и `certs/`. Все дальнейшие команды выполняйте из этого каталога. Файл `docker-compose.yml` вы добавите в разделе выбранного варианта.
 
-Клиентам Vault в `compose.yml` передаются `Vault__Url` и параметры подписи JWT. PostgreSQL и Vault получают bootstrap из `.env`. JWT лицензии дополнительно пробрасывается в Frontend, Backend и Router как `UniCommLicenseData` (у Router также `Router__License__Data`).
+### 3.2. Проверка Docker
 
-Realm `unicnet` описан в `keycloak-import/unicnet-realm.json`: клиент `FrontUiV2`, группы `unicnet_admin_group`, `unicnet_superuser_group`, `unicnet_user_group`, пользователь `unicadmin`. Пароли в JSON не заданы — они генерируются при установке.
+```bash
+docker --version
+docker compose version
+docker info >/dev/null && echo "Docker доступен"
+openssl version
+```
 
-## Подготовка окружения
+Если Docker недоступен, проверьте состояние службы и права текущей учётной записи. Продолжайте после успешной проверки.
 
-Скрипт `install.sh` **не** создаёт `.env` и **не** выполняет `docker login` в Yandex Container Registry. Эти шаги выполняются вручную до запуска установки.
+### 3.3. Получение образов Docker
 
-### 1. Заполнить `.env.example`
+Выберите **один способ** для любого из четырёх вариантов установки. Для обоих способов уточните у поставщика тег образов UnicNet для `APP_VERSION`.
 
-Отредактируйте `.env.example`. Не оставляйте значения `replace_*`.
+<a id="registry"></a>
+#### Через интернет с помощью OAuth-токена
 
-| Переменная | Назначение |
+OAuth-токен для чтения образов из Yandex Container Registry находится в файле [registry-token.txt](registry-token.txt) в корне этого репозитория.
+
+Войдите в реестр под тем же пользователем Linux, который будет запускать Compose. Выполните команду из каталога `unicnet/`, созданного в разделе 3.1. Файл токена должен находиться на уровень выше, рядом с каталогом `deploy/`.
+
+```bash
+docker login --username oauth --password-stdin cr.yandex < ../registry-token.txt
+```
+
+Дождитесь сообщения `Login Succeeded`. Скачайте образы в [разделе 8.2](#images), когда будет готов файл Compose.
+
+<a id="archive"></a>
+#### Из архива без доступа к реестру
+
+Получите у поставщика архив с образами для выбранного варианта и перенесите его на сервер. Если в общем архиве несколько файлов образов, распакуйте его и выполните команду для каждого файла. Если получен один архив Docker, передайте его напрямую в `docker load`. Подставьте фактический путь.
+
+```bash
+docker load --input /path/to/unicnet-images.tar
+docker image ls
+```
+
+Сохраните имена и теги загруженных образов для сверки в [разделе 8.1](#s8). Для этого способа OAuth-токен, `docker login` и `docker compose pull` не нужны.
+
+<a id="env"></a>
+### 3.4. Общие параметры .env
+
+Откройте созданный в разделе 3.1 файл `.env`. Укажите в `APP_VERSION` тег образов UnicNet. Сверьте `UNICNET_IMAGE_REGISTRY`, `INIT_IMAGE`, `PG_IMAGE_TAG` и `KEYCLOAK_IMAGE_TAG` с данными поставщика. При установке из архива полные имена образов вместе с тегами должны совпадать с загруженными в Docker.
+
+Замените примеры адресов своими. Для каждого нового пароля и каждого ключа отдельно выполните `openssl rand -hex 32`. Данные для внешних служб получите у их администраторов.
+
+| Параметр | Как заполнить |
 |---|---|
-| `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | параметры PostgreSQL; в Vault connection string с `Host=pg` |
-| `KEYCLOAK_ADMIN`, `KEYCLOAK_ADMIN_PASSWORD` | администратор realm `master` |
-| `KEYCLOAK_PUBLIC_URL` | `http://<ip-хоста>:8095` — для браузера и Backend/Router. Не `localhost`, если UI открывают с другой машины |
-| `VAULT_JWT_SIGNING_KEY` | не короче 32 символов, например `openssl rand -base64 48` |
-| `VAULT_JWT_ISSUER` | `UniComm PRO Software` |
-| `UNIC_LICENSE_DATA` | JWT лицензии, начинается с `eyJ` |
-| `API_LICENSE_URL` | `https://license.unic.chat/` |
-| `ROUTER_CIDR` | CIDR сети хоста, с которой Router обращается к устройствам, например `10.0.26.0/24` |
+| `ROOT_URL` | Адрес без завершающего слеша, например `https://net.example.org`. Для проверки с самого сервера допустим `http://localhost` |
+| **`UniCommLicenseData`** | **Обязательное поле.** Вставьте [лицензию, выданную поставщиком](#license-setup) |
+| `ROUTER_REPLICAS` | [Количество экземпляров основного сервиса router](#replicas). Целое число от 1, по умолчанию `1` |
+| `ROUTER_CIDR` | Основная подсеть устройств, например `192.168.10.0/24`. Сеть Docker создаётся отдельно |
+| `COMPOSE_PROFILES` | Дополнительные Router для [других подсетей](#subnets). Оставьте строку закомментированной для одной подсети |
+| `ROUTER_CIDR_2`, `ROUTER_CIDR_3` | Адреса сетей для профилей `router2` и `router3` соответственно. Заполняйте только для включённых профилей |
+| `VAULT_KEY` | Имя владельца настроек. Сохраните его при обновлении |
+| `VAULT_BOOTSTRAP_KEY`, `VAULT_JWT_SIGNING_KEY` | Два разных случайных ключа. Сохраните также параметры issuer и audience из шаблона |
+| `UNICNET_ADMIN_USERNAME`, `UNICNET_ADMIN_PASSWORD` | Логин и пароль первого администратора **UnicNet**. Заполните оба. Если оба пусты, создание пропускается. Это допустимо, когда уже есть администратор |
+| `KEYCLOAK_REALM_IMPORT_BASE64` | Сохраните экспорт из шаблона. Из него оба задания читают имя realm `unicnet` |
 
-### 2. Создать `.env`
+Параметры `POSTGRES_*` и остальные `KEYCLOAK_*` заполните в выбранном варианте. Храните секреты в защищённом месте. Не публикуйте `.env`, OAuth-токен и полный вывод `docker compose config`.
+
+<a id="license-setup"></a>
+### 3.5. Лицензия UnicNet
+
+> [!IMPORTANT]
+> **Запросите лицензию UnicNet у поставщика.** Для всех четырёх вариантов установки заполните поле `UniCommLicenseData` в файле `.env`. OAuth-токен служит только для скачивания образов и не заменяет лицензию.
+
+Пример строки с **вымышленным, недействительным значением**.
+
+```dotenv
+UniCommLicenseData=EXAMPLE_ONLY_NOT_A_VALID_LICENSE
+```
+
+Замените текст после знака `=` выданной лицензией. Вставьте её одной строкой, без дополнительного кодирования. Сохраните регистр букв в имени переменной. Не публикуйте заполненный файл `.env`.
+
+<a id="tls"></a>
+### 3.6. HTTPS и DNS
+
+Для HTTPS настройте DNS-имя сервера из `ROOT_URL`. Оно должно совпадать с именем в сертификате. Укажите свои пути к файлам PEM. В `fullchain.pem` первым идёт сертификат сервера, затем промежуточные сертификаты. Приватный ключ должен быть без пароля.
 
 ```bash
-cp .env.example .env
-chmod 600 .env
+install -d -m 700 certs
+install -m 644 /path/to/fullchain.pem certs/unicnet.crt
+install -m 600 /path/to/privkey.pem certs/unicnet.key
 ```
 
-### 3. Войти в Yandex Container Registry
+Для локальной проверки по HTTP оставьте `certs/` пустым. Сертификат nginx обслуживает `ROOT_URL`. Для HTTPS на отдельном адресе Keycloak нужен собственный TLS-терминатор.
 
-От того же пользователя, который будет запускать `docker compose`:
+<a id="vault"></a>
+### 3.7. Настройка Vault
+
+Задайте отдельное имя владельца `VAULT_KEY` для установки. Сохраните оба сгенерированных ключа в защищённом хранилище. `VAULT_BOOTSTRAP_KEY` используется для записи конфигурации, `VAULT_JWT_SIGNING_KEY` — для подписи токенов. Команда из раздела 3.4 выдаёт 64 шестнадцатеричных символа за один запуск.
+
+> При повторной синхронизации `vault-init` удаляет у выбранного владельца ключи, которых нет в его конфигурации. Исключение составляет `AssistantActiveSettingsV1`. Не используйте одного владельца для разных установок.
+
+Теперь откройте [выбранный вариант](#variants). Внешние адреса и параметры БД указывайте в `.env`. Инициализатор передаст их в Vault.
+
+<a id="s4"></a>
+## 4. Вариант 1. Встроенные PostgreSQL и Keycloak
+
+```text
+Браузер → nginx → UnicNet → Vault → pg:5432
+                  UnicNet → keycloak:8080 → pg:5432
+```
+
+В этом варианте Compose создаст контейнеры `pg` и `keycloak`. Данные обеих служб сохраняются в томе `postgres-data`.
+
+Скопируйте [deploy/full/docker-compose.yml](deploy/full/docker-compose.yml) в каталог установки. Если команда завершилась ошибкой, проверьте путь к файлу до продолжения.
 
 ```bash
-docker login --username iam --password-stdin cr.yandex <<<"$YC_IAM_TOKEN"
-# или
-docker login --username oauth --password-stdin cr.yandex
+cp ../deploy/full/docker-compose.yml docker-compose.yml &&
+  cmp ../deploy/full/docker-compose.yml docker-compose.yml
 ```
 
-## Автоматическая установка
+### Подготовка PostgreSQL
 
-После подготовки окружения:
+Укажите имя новой базы, пользователя и отдельный случайный пароль. При первом запуске `pg` создаст базу.
+
+### Подготовка Keycloak
+
+Укажите имя и отдельный пароль администратора встроенного Keycloak. Для адреса из примера настройте обратный прокси с HTTPS на порт 8095 сервера. Для изолированной локальной проверки можно указать `http://net.example.org:8095`. Имя должно разрешаться у пользователей и в контейнерах. При первом запуске `keycloak-init` импортирует отсутствующий realm.
+
+### Настройка и проверка
+
+В `.env` замените значения в угловых скобках и домены примера. Каждую переменную задайте один раз. Для пароля базы используйте шестнадцатеричную строку без разделителей строки подключения.
+
+```dotenv
+POSTGRES_DB=unicnet
+POSTGRES_USER=unicnet
+POSTGRES_PASSWORD=<новый пароль БД>
+KEYCLOAK_PUBLIC_URL=https://sso.example.org
+KEYCLOAK_ADMIN=kcadmin
+KEYCLOAK_ADMIN_PASSWORD=<новый пароль Keycloak>
+```
+
+Выполните `docker compose config --services`. В списке должны быть `pg` и `keycloak`. Оба задания инициализации обязательны. [Перейдите к запуску](#s8).
+
+<a id="s5"></a>
+## 5. Вариант 2. Внешний PostgreSQL и встроенный Keycloak
+
+```text
+Браузер → nginx → UnicNet → Vault → внешний PostgreSQL
+                  UnicNet → keycloak:8080 → внешний PostgreSQL
+```
+
+Скопируйте [deploy/external-postgres/docker-compose.yml](deploy/external-postgres/docker-compose.yml) в каталог установки. Если команда завершилась ошибкой, проверьте путь к файлу до продолжения.
 
 ```bash
-chmod +x install.sh bootstrap-vault.sh
-./install.sh
+cp ../deploy/external-postgres/docker-compose.yml docker-compose.yml &&
+  cmp ../deploy/external-postgres/docker-compose.yml docker-compose.yml
 ```
 
-```mermaid
-sequenceDiagram
-  actor Op as Operator
-  participant S as install.sh
-  participant C as compose
-  participant V as Vault
-  participant KC as Keycloak
-  Op->>Op: .env.example → .env, docker login
-  Op->>S: ./install.sh
-  S->>C: pull
-  S->>C: up pg keycloak vault
-  S->>V: bootstrap-vault.sh
-  S->>KC: пароли пользователей realm
-  S->>C: up --wait
-  S->>S: проверка Front Backend SysLog Keycloak
+### Подготовка PostgreSQL
+
+Подготовьте пустую выделенную базу (ориентир поставки — PostgreSQL 18). Назначьте пользователя владельцем базы с правом создавать схемы и объекты для `unicomm` и `un`, а также таблицы Keycloak в `public`. Разрешите подключение с адреса сервера в `pg_hba.conf`. Используйте имя из сертификата сервера и цепочку, которой доверяют контейнеры .NET и Java. В Compose включена проверка сертификата PostgreSQL и имени сервера. Добавьте `POSTGRES_HOST` и `POSTGRES_PORT` в `.env`.
+
+Администратор PostgreSQL может выполнить следующие команды в psql для новой роли и базы. Замените имена при необходимости. При запросе введите пароль, который затем укажете в `POSTGRES_PASSWORD`.
+
+```sql
+CREATE ROLE unicnet LOGIN;
+\password unicnet
+CREATE DATABASE unicnet OWNER unicnet;
 ```
 
-### Что делает `install.sh`
+Если база уже подготовлена, пропустите создание. Сверьте права и владельца с администратором.
 
-1. Проверяет наличие и заполненность `.env` (включая JWT и `ROUTER_CIDR`).
-2. Создаёт `vault-values.json` из `vault-values.example.json` и `.env`, если файл ещё не существует.
-3. Выполняет `docker compose pull`.
-4. Поднимает `pg`, `keycloak`, `vault`.
-5. Загружает секреты в Vault через `bootstrap-vault.sh`.
-6. Для каждого пользователя из `unicnet-realm.json` генерирует пароль и записывает в `.keycloak-passwords` (для `unicadmin` также `.unicadmin-password`). При повторном запуске уже записанные пароли не меняются.
-7. Поднимает весь стек: `docker compose up -d --wait`.
-8. Проверяет доступность Frontend, Backend, SysLog и Keycloak.
+### Подготовка Keycloak
 
-### Опции `install.sh`
+Укажите имя и отдельный пароль администратора встроенного Keycloak. Для адреса из примера настройте обратный прокси с HTTPS на порт 8095 сервера. Для изолированной локальной проверки можно указать `http://net.example.org:8095`. Имя должно разрешаться у пользователей и в контейнерах. При первом запуске `keycloak-init` импортирует отсутствующий realm.
 
-| Опция | Действие |
+### Настройка и проверка
+
+В `.env` замените значения в угловых скобках и домены примера. Каждую переменную задайте один раз. Для пароля базы используйте шестнадцатеричную строку без разделителей строки подключения.
+
+```dotenv
+POSTGRES_HOST=db.example.org
+POSTGRES_PORT=5432
+POSTGRES_DB=unicnet
+POSTGRES_USER=unicnet
+POSTGRES_PASSWORD=<пароль пользователя внешней БД>
+KEYCLOAK_PUBLIC_URL=https://sso.example.org
+KEYCLOAK_ADMIN=kcadmin
+KEYCLOAK_ADMIN_PASSWORD=<новый пароль Keycloak>
+```
+
+Проверьте доступ к базе с сервера при наличии клиента psql. Пароль введите по запросу. Укажите свои значения.
+
+```bash
+psql "host=db.example.org port=5432 dbname=unicnet user=unicnet sslmode=verify-full" -W -c "SELECT current_database(), current_user();"
+```
+
+Выполните `docker compose config --services`. В списке должен остаться `keycloak`, сервис `pg` исключён. Оба задания инициализации обязательны. [Перейдите к запуску](#s8).
+
+<a id="s6"></a>
+## 6. Вариант 3. Встроенный PostgreSQL и внешний Keycloak
+
+```text
+Браузер → nginx → UnicNet → Vault → pg:5432
+                  UnicNet → внешний Keycloak → собственная БД
+```
+
+Скопируйте [deploy/external-keycloak/docker-compose.yml](deploy/external-keycloak/docker-compose.yml) в каталог установки. Если команда завершилась ошибкой, проверьте путь к файлу до продолжения.
+
+```bash
+cp ../deploy/external-keycloak/docker-compose.yml docker-compose.yml &&
+  cmp ../deploy/external-keycloak/docker-compose.yml docker-compose.yml
+```
+
+### Подготовка PostgreSQL
+
+Укажите имя новой базы, пользователя и отдельный случайный пароль. При первом запуске `pg` создаст базу.
+
+### Подготовка Keycloak
+
+Попросите администратора заранее подготовить выделенный realm `unicnet` по экспорту из `KEYCLOAK_REALM_IMPORT_BASE64`. Нужен активный публичный клиент `FrontUiV2` с Direct Access Grants. Ограничьте разрешённые URI перенаправления и веб-источники адресами установки. Укажите базовый HTTPS-адрес без `/realms/unicnet`, доступный браузеру и контейнерам с доверенным сертификатом.
+
+Для импорта нового realm администратору понадобится JSON. Из каталога установки извлеките экспорт из стандартного файла `.env` с однострочным значением Base64 без кавычек. Файл сохраните вне каталога установки.
+
+```bash
+realm_file=$(mktemp) &&
+  sed -n 's/^KEYCLOAK_REALM_IMPORT_BASE64=//p' .env | openssl base64 -d -A > "$realm_file" &&
+  test -s "$realm_file" && printf '%s\n' "$realm_file"
+```
+
+В консоли Keycloak выберите **Create realm**, загрузите полученный файл и проверьте имя `unicnet`. Для существующего realm пропустите импорт и проверьте параметры клиента. Удалите временный файл после импорта.
+
+Для `KEYCLOAK_ADMIN` нужна выделенная учётная запись в `master` с доступом по паролю через `admin-cli`, чтением клиента и необходимыми правами управления пользователями, группами и ролями целевого realm. Эти данные также используются приложением через Vault. Задание `keycloak-init` проверит клиент и при заполненных `UNICNET_ADMIN_*` сможет создать роль `Admin`, группу `Administrators` и первого пользователя. Отсутствующий realm оно не создаёт.
+
+### Настройка и проверка
+
+В `.env` замените значения в угловых скобках и домены примера. Каждую переменную задайте один раз. Для пароля базы используйте шестнадцатеричную строку без разделителей строки подключения.
+
+```dotenv
+POSTGRES_DB=unicnet
+POSTGRES_USER=unicnet
+POSTGRES_PASSWORD=<новый пароль БД>
+KEYCLOAK_PUBLIC_URL=https://sso.example.org
+KEYCLOAK_ADMIN=unicnet-service
+KEYCLOAK_ADMIN_PASSWORD=<пароль выделенной учётной записи>
+```
+
+Проверьте адрес realm. В ответе должен быть JSON с ожидаемым `issuer`.
+
+```bash
+curl -fsS https://sso.example.org/realms/unicnet/.well-known/openid-configuration
+```
+
+Выполните `docker compose config --services`. В списке должен остаться `pg`, сервис `keycloak` исключён. Оба задания инициализации обязательны. [Перейдите к запуску](#s8).
+
+<a id="s7"></a>
+## 7. Вариант 4. Внешние PostgreSQL и Keycloak
+
+```text
+Браузер → nginx → UnicNet → Vault → внешний PostgreSQL
+                  UnicNet → внешний Keycloak → собственная БД
+```
+
+Скопируйте [deploy/external-both/docker-compose.yml](deploy/external-both/docker-compose.yml) в каталог установки. Если команда завершилась ошибкой, проверьте путь к файлу до продолжения.
+
+```bash
+cp ../deploy/external-both/docker-compose.yml docker-compose.yml &&
+  cmp ../deploy/external-both/docker-compose.yml docker-compose.yml
+```
+
+### Подготовка PostgreSQL
+
+Подготовьте пустую выделенную базу (ориентир поставки — PostgreSQL 18). Назначьте пользователя владельцем базы с правом создавать схемы и объекты для `unicomm` и `un`. Разрешите подключение с адреса сервера в `pg_hba.conf`. Используйте имя из сертификата сервера и цепочку, которой доверяют контейнеры .NET. В Compose включена проверка сертификата PostgreSQL и имени сервера. Добавьте `POSTGRES_HOST` и `POSTGRES_PORT` в `.env`.
+
+Администратор PostgreSQL может выполнить следующие команды в psql для новой роли и базы. Замените имена при необходимости. При запросе введите пароль, который затем укажете в `POSTGRES_PASSWORD`.
+
+```sql
+CREATE ROLE unicnet LOGIN;
+\password unicnet
+CREATE DATABASE unicnet OWNER unicnet;
+```
+
+Если база уже подготовлена, пропустите создание. Сверьте права и владельца с администратором.
+
+### Подготовка Keycloak
+
+Попросите администратора заранее подготовить выделенный realm `unicnet` по экспорту из `KEYCLOAK_REALM_IMPORT_BASE64`. Нужен активный публичный клиент `FrontUiV2` с Direct Access Grants. Ограничьте разрешённые URI перенаправления и веб-источники адресами установки. Укажите базовый HTTPS-адрес без `/realms/unicnet`, доступный браузеру и контейнерам с доверенным сертификатом.
+
+Для импорта нового realm администратору понадобится JSON. Из каталога установки извлеките экспорт из стандартного файла `.env` с однострочным значением Base64 без кавычек. Файл сохраните вне каталога установки.
+
+```bash
+realm_file=$(mktemp) &&
+  sed -n 's/^KEYCLOAK_REALM_IMPORT_BASE64=//p' .env | openssl base64 -d -A > "$realm_file" &&
+  test -s "$realm_file" && printf '%s\n' "$realm_file"
+```
+
+В консоли Keycloak выберите **Create realm**, загрузите полученный файл и проверьте имя `unicnet`. Для существующего realm пропустите импорт и проверьте параметры клиента. Удалите временный файл после импорта.
+
+Для `KEYCLOAK_ADMIN` нужна выделенная учётная запись в `master` с доступом по паролю через `admin-cli`, чтением клиента и необходимыми правами управления пользователями, группами и ролями целевого realm. Эти данные также используются приложением через Vault. Задание `keycloak-init` проверит клиент и при заполненных `UNICNET_ADMIN_*` сможет создать роль `Admin`, группу `Administrators` и первого пользователя. Отсутствующий realm оно не создаёт.
+
+### Настройка и проверка
+
+В `.env` замените значения в угловых скобках и домены примера. Каждую переменную задайте один раз. Для пароля базы используйте шестнадцатеричную строку без разделителей строки подключения.
+
+```dotenv
+POSTGRES_HOST=db.example.org
+POSTGRES_PORT=5432
+POSTGRES_DB=unicnet
+POSTGRES_USER=unicnet
+POSTGRES_PASSWORD=<пароль пользователя внешней БД>
+KEYCLOAK_PUBLIC_URL=https://sso.example.org
+KEYCLOAK_ADMIN=unicnet-service
+KEYCLOAK_ADMIN_PASSWORD=<пароль выделенной учётной записи>
+```
+
+Проверьте доступ к базе с сервера при наличии клиента psql. Пароль введите по запросу. Укажите свои значения.
+
+```bash
+psql "host=db.example.org port=5432 dbname=unicnet user=unicnet sslmode=verify-full" -W -c "SELECT current_database(), current_user();"
+```
+
+Проверьте адрес realm. В ответе должен быть JSON с ожидаемым `issuer`.
+
+```bash
+curl -fsS https://sso.example.org/realms/unicnet/.well-known/openid-configuration
+```
+
+Выполните `docker compose config --services`. Сервисы `pg` и `keycloak` должны отсутствовать. Оба задания инициализации обязательны. [Перейдите к запуску](#s8).
+
+<a id="s8"></a>
+<a id="start"></a>
+## 8. Запуск и проверка работоспособности
+
+### 8.1. Проверка конфигурации
+
+Из рабочего каталога с `.env` и выбранным `docker-compose.yml` проверьте конфигурацию и список образов. При ошибке исправьте её до запуска.
+
+```bash
+docker compose config --quiet &&
+  docker compose config --images | sort -u
+```
+
+Таблица рассчитана на `ROUTER_REPLICAS=1` без дополнительных профилей. Каждая дополнительная реплика основного Router добавляет один работающий контейнер. Каждый профиль `router2` или `router3` добавляет один сервис и один работающий контейнер. Число уникальных образов не меняется.
+
+| Вариант | Сервисов всего | Уникальных образов | Работают после запуска | Завершены с кодом 0 |
+|---|---:|---:|---:|---:|
+| 1 | 11 | 10 | 9 | 2 |
+| 2 | 10 | 9 | 8 | 2 |
+| 3 | 10 | 9 | 8 | 2 |
+| 4 | 9 | 8 | 7 | 2 |
+
+<a id="images"></a>
+### 8.2. Загрузка образов и запуск
+
+**При установке через OAuth** после [входа в реестр](#registry) скачайте образы выбранного варианта.
+
+```bash
+docker compose pull
+```
+
+**При установке из архива** пропустите скачивание. Сверьте имена и теги из раздела 8.1 с выводом `docker image ls`. При отсутствии образа загрузите его из [архива](#archive) до запуска.
+
+**Для обоих способов** запустите сервисы из локально доступных образов. Параметр `--pull never` исключает обращение к реестру при запуске.
+
+```bash
+docker compose up -d --no-build --pull never --wait
+```
+
+### 8.3. Состояние контейнеров
+
+```bash
+docker compose ps -a
+docker compose exec -T nginx nginx -t
+```
+
+Оба задания `keycloak-init` и `vault-init` должны завершиться с кодом 0. Для служб с проверкой готовности дождитесь `healthy`. Встроенный Keycloak отображается как `running` без проверки готовности. Если запуск прервался, перейдите к [диагностике](#s11).
+
+### 8.4. Проверка инициализации Vault
+
+```bash
+docker compose logs --tail=20 vault-init
+docker compose logs --tail=20 keycloak-init
+```
+
+В последнем запуске `vault-init` найдите сообщение `Vault configuration for ... is synchronized`. Проверьте владельца и число удалённых ключей (`stale removed`). Если значение неожиданное, остановите дальнейшие изменения и сравните конфигурацию с резервной копией. Для `keycloak-init` проверьте код завершения и результат создания или сохранения администратора.
+
+### 8.5. Проверка лицензии
+
+Успешная синхронизация подтверждает передачу параметров. После входа проверьте доступность оплаченных модулей и отсутствие предупреждения о демонстрационном режиме, если ожидается полная лицензия.
+
+<a id="s9"></a>
+<a id="login"></a>
+## 9. Первый вход и проверка доступа
+
+### 9.1. Учётные данные
+
+1. Откройте в браузере полный адрес из `ROOT_URL`. Убедитесь, что браузер доверяет сертификату и открывает страницу входа.
+2. Для созданной учётной записи возьмите логин и пароль из `UNICNET_ADMIN_USERNAME` и `UNICNET_ADMIN_PASSWORD` в защищённом `.env`. Если пользователь уже существовал, используйте его действующий пароль. Данные `KEYCLOAK_ADMIN` предназначены для администрирования Keycloak.
+
+### 9.2. Персональные пользователи
+
+1. Откройте **Администрирование → Пользователи** (`/admin/users`). Нажмите **Создать пользователя**, задайте логин, начальный пароль и группы. Персональные права настройте в разделе **Ролевая модель**.
+2. Проверьте вход нового пользователя и видимость разрешённых разделов. На главной странице настроек проверьте состояние Backend, Logger и SysLog, а также соответствие лицензии поставке.
+
+### 9.3. Приёмка
+
+При внешнем PostgreSQL подтвердите наличие схем `unicomm` и `un` в нужной БД. При внешнем Keycloak проверьте событие входа в целевом realm, если включён аудит. Для проверки SysLog отправьте тестовое событие с разрешённого устройства и найдите его по времени и источнику в интерфейсе. Зафиксируйте вариант, версию и результаты без секретов.
+
+<a id="s10"></a>
+## 10. Эксплуатация и обслуживание
+
+### 10.1. Остановка и запуск
+
+Для остановки используйте `docker compose stop`, для возобновления без смены настроек — `docker compose start`. Не выполняйте `docker compose down -v` на установке с данными.
+
+Для замены сертификата обновите оба файла в `certs/` и выполните проверку с перезагрузкой nginx.
+
+```bash
+docker compose exec -T nginx nginx -t &&
+  docker compose exec -T nginx nginx -s reload
+```
+
+<a id="replicas"></a>
+#### Router для одной или нескольких подсетей
+
+Настройки одинаковы для всех четырёх вариантов установки. Выберите схему и измените строки в `.env`. Если переменная уже есть, замените её значение. Для дополнительных подсетей раскомментируйте нужные строки в шаблоне.
+
+| Задача | Настройка | Результат |
+|---|---|---|
+| Одна подсеть, один Router | `ROUTER_REPLICAS=1`, профили отключены | Один контейнер `router` |
+| Одна подсеть, два Router | `ROUTER_REPLICAS=2`, профили отключены | Два контейнера `router` с одним CIDR |
+| Три разные подсети | `ROUTER_REPLICAS=1`, профили `router2,router3` | По одному Router на подсеть |
+| Два Router в основной сети и по одному в двух дополнительных | `ROUTER_REPLICAS=2`, профили `router2,router3` | Четыре контейнера |
+
+**Одна подсеть.** Основной сервис `router` получает значение `ROUTER_CIDR` через Vault. Все его реплики используют одну подсеть. Пример для двух экземпляров в одной сети.
+
+```dotenv
+ROUTER_CIDR=10.0.26.0/24
+ROUTER_REPLICAS=2
+```
+
+При первой установке выполните [обычный запуск](#images). На работающей системе измените существующую строку в `.env` и примените настройку только к Router.
+
+```bash
+docker compose config --quiet &&
+  docker compose up -d --no-deps --no-build --pull never --wait router
+docker compose ps router
+docker compose logs --tail=30 router
+```
+
+Для двух реплик ожидаются `router-1` и `router-2` со статусом `healthy`. Проверка готовности отслеживает процесс. Дополнительно найдите для каждой реплики сообщение `Tunnel to backend initialized`. Для возврата к одному экземпляру установите `ROUTER_REPLICAS=1` и повторите команды. Уменьшайте число реплик после завершения активных заданий.
+
+Router сам устанавливает соединение с backend. Порт `30115` на сервере не публикуется. Перед обновлением проверьте, используют ли его внешние интеграции.
+
+Для запуска после перезагрузки Linux проверьте `systemctl is-enabled docker` на системах с systemd. Ожидается `enabled`. Политика `restart: unless-stopped` запускает существующие контейнеры, если их не остановили вручную. После `docker compose down` контейнеры нужно создать заново по [разделу 8.2](#images). Compose прочитает число реплик из `.env`. Команда `docker compose restart` изменения в `.env` не применяет.
+
+<a id="subnets"></a>
+#### Разные подсети
+
+В каждом файле Compose предусмотрены два дополнительных сервиса. В примере ниже каждая подсеть обслуживается одним Router. Замените адреса на свои. Настройте маршрутизацию и доступ к устройствам из контейнеров заранее. CIDR определяет обслуживаемую подсеть и сам по себе не создаёт маршрут.
+
+```dotenv
+ROUTER_CIDR=10.0.26.0/24
+ROUTER_REPLICAS=1
+COMPOSE_PROFILES=router2,router3
+ROUTER_CIDR_2=10.0.27.0/24
+ROUTER_CIDR_3=10.0.28.0/24
+```
+
+| Профиль | Сервис Compose | Источник CIDR | Ожидаемая сеть в backend |
+|---|---|---|---|
+| Включён всегда | `router` | `ROUTER_CIDR` через Vault | `10.0.26.0/24` |
+| `router2` | `router-net2` | `ROUTER_CIDR_2` | `10.0.27.0/24` |
+| `router3` | `router-net3` | `ROUTER_CIDR_3` | `10.0.28.0/24` |
+
+Для двух подсетей достаточно `COMPOSE_PROFILES=router2` и `ROUTER_CIDR_2` в дополнение к основной сети. Оставьте `ROUTER_CIDR_3` закомментированным. Профиль `router3` также можно использовать отдельно.
+
+Compose передаёт каждому дополнительному Router его адрес в переменной контейнера `Router__Cidr` с двумя подчёркиваниями. Она имеет приоритет над значением из Vault только для этого контейнера. Остальные настройки остаются общими. `ROUTER_REPLICAS` не меняет число экземпляров `router-net2` и `router-net3`.
+
+**Первый запуск.** Выполните [раздел 8](#s8). На действующей установке с готовыми зависимостями для добавления или изменения дополнительных подсетей выполните следующие команды. Перед запуском проверьте список сервисов. Пример команд рассчитан на оба профиля. Если включён только `router2`, исключите `router-net3` из всех команд. Явное указание сервиса в `up` активирует его даже без профиля. Если вы меняли основную подсеть, выполните также [раздел 10.2](#cidr).
+
+```bash
+docker compose config --services
+docker compose up -d --no-deps --no-build --pull never --wait router-net2 router-net3
+docker compose ps router router-net2 router-net3
+docker compose logs --since=5m router-net2 router-net3
+docker compose logs --since=5m backend | grep 'Created tunnel for Router'
+```
+
+Проверьте `healthy`, сообщение `Tunnel to backend initialized` и CIDR каждого нового туннеля в журнале backend. Проверьте доступ к известному устройству в каждой подсети.
+
+**Отключение дополнительной подсети.** Дождитесь окончания заданий. Пока профиль активен, остановите и удалите только его контейнер. Пример для `router3`.
+
+```bash
+docker compose stop router-net3 &&
+  docker compose rm -f router-net3
+```
+
+Удалите `router3` из `COMPOSE_PROFILES` и закомментируйте `ROUTER_CIDR_3`. Если это был последний дополнительный профиль, закомментируйте и `COMPOSE_PROFILES`. Проверьте `docker compose config --services`. Простое отключение профиля не останавливает уже запущенный контейнер.
+
+<a id="add-router"></a>
+#### Как добавить Router для четвёртой и следующих подсетей
+
+Для второй и третьей подсетей достаточно [включить готовые профили](#subnets) в `.env`. Начиная с четвёртой, для каждой новой подсети добавьте один сервис в действующий `docker-compose.yml` и один профиль с адресом в `.env`. Увеличение `ROUTER_REPLICAS` создаёт дополнительные экземпляры только для основной сети.
+
+Пример ниже расширяет работающую установку с тремя подсетями. К сетям `10.0.26.0/24`, `10.0.27.0/24` и `10.0.28.0/24` добавим `10.0.29.0/24`. Перед изменениями сохраните защищённые копии обоих файлов. Выберите непересекающуюся сеть и проверьте доступность маршрута с сервера.
+
+**Шаг 1. Добавьте сервис в Compose.** В рабочем `docker-compose.yml` найдите раздел `services:`. После блока `router-net3:` перед `syslog:` вставьте следующий фрагмент. Перед `router-net4:` должно быть два пробела.
+
+```yaml
+  router-net4:
+    <<: *router-subnet
+    profiles: [router4]
+    environment:
+      <<: *vault-client-environment
+      Router__Cidr: ${ROUTER_CIDR_4:-}
+      PRIMARY_CIDR: ${ROUTER_CIDR}
+      OTHER_CIDR: ${ROUTER_CIDR_3:-}
+```
+
+Сервис наследует образ, зависимости, проверку готовности и политику перезапуска из этого же файла. Оставьте имя `Router__Cidr` с двумя подчёркиваниями. Изменять Vault для новой сети не требуется.
+
+**Шаг 2. Обновите файл `.env`.** Допишите `router4` в существующую строку `COMPOSE_PROFILES` через запятую и добавьте `ROUTER_CIDR_4`. Сохраните ранее включённые профили. В примере настройки Router после изменения выглядят так.
+
+```dotenv
+ROUTER_CIDR=10.0.26.0/24
+ROUTER_REPLICAS=1
+COMPOSE_PROFILES=router2,router3,router4
+ROUTER_CIDR_2=10.0.27.0/24
+ROUTER_CIDR_3=10.0.28.0/24
+ROUTER_CIDR_4=10.0.29.0/24
+```
+
+> [!IMPORTANT]
+> Проверка при запуске `router-net4` отклоняет пустой адрес и точные совпадения с `PRIMARY_CIDR` и `OTHER_CIDR`. В примере это основная и третья сети. Сравните новую подсеть **со всеми** действующими сетями, включая вторую. Разные маски могут скрывать пересечение адресов.
+
+**Шаг 3. Проверьте конфигурацию и запустите только новый Router.** Выполняйте команды из рабочего каталога с `.env` и `docker-compose.yml`. Убедитесь, что в списке есть `router`, `router-net2`, `router-net3` и `router-net4`. Если нового сервиса нет, проверьте отступы YAML и строку `COMPOSE_PROFILES` до запуска.
+
+```bash
+docker compose config --quiet &&
+  docker compose config --services
+```
+
+```bash
+docker compose up -d --no-deps --no-build --pull never --wait router-net4
+docker compose ps router-net4
+docker compose logs --tail=30 router-net4
+docker compose logs --since=5m backend | grep -F 'Created tunnel for Router @ 10.0.29.0/24'
+```
+
+Подставьте свою подсеть в команду поиска. Ожидаются статус `healthy`, сообщение `Tunnel to backend initialized` и запись backend с новым CIDR. Проверьте опрос известного устройства из новой подсети.
+
+**Шаг 4. Повторите для следующей подсети.** Скопируйте блок `router-net4` и измените только указанные значения в новой копии. Для пятой подсети используйте следующие имена.
+
+| Параметр | Четвёртая сеть | Пятая сеть |
+|---|---|---|
+| Сервис и аргумент команд Compose | `router-net4` | `router-net5` |
+| Профиль в YAML и `COMPOSE_PROFILES` | `router4` | `router5` |
+| Значение `Router__Cidr` в YAML | `${ROUTER_CIDR_4:-}` | `${ROUTER_CIDR_5:-}` |
+| Значение `OTHER_CIDR` в YAML | `${ROUTER_CIDR_3:-}` | `${ROUTER_CIDR_4:-}` |
+| Новая строка в `.env` | `ROUTER_CIDR_4=10.0.29.0/24` | `ROUTER_CIDR_5=10.0.30.0/24` |
+
+После добавления пятой сети строка профилей в этом примере будет `COMPOSE_PROFILES=router2,router3,router4,router5`. Повторите шаг 3 с именем `router-net5` и новым CIDR.
+
+**Чтобы убрать дополнительный Router**, дождитесь окончания его заданий. Пока профиль включён, выполните команды для выбранного сервиса.
+
+```bash
+docker compose stop router-net4 &&
+  docker compose rm -f router-net4
+```
+
+Затем исключите `router4` из `COMPOSE_PROFILES`, удалите `ROUTER_CIDR_4` и соответствующий блок Compose. Если другой блок ссылается на удалённую сеть в `OTHER_CIDR`, укажите там другую действующую дополнительную сеть. Повторите проверку конфигурации.
+
+<a id="cidr"></a>
+### 10.2. Изменение основной подсети через Vault
+
+1. Сохраните [резервную копию](#backup). Проверьте, что у выбранного владельца Vault нет сторонних ключей, которые могут быть удалены при синхронизации.
+2. Укажите адрес сети с префиксом в `.env`, например `ROUTER_CIDR=10.0.26.0/24`. Уточните маску у администратора сети. Для одного адреса используйте согласованный префикс.
+3. В согласованное окно обслуживания примените настройки. Команды пересоздают задание `vault-init` и после проверки перезапускают router, чтобы он прочитал параметры заново.
+
+```bash
+docker compose config --quiet &&
+  docker compose up -d --no-build --pull never --wait &&
+  docker compose logs --tail=10 vault-init
+```
+
+Проверьте успешную синхронизацию по разделу 8.4, затем выполните команды ниже.
+
+```bash
+docker compose restart router &&
+  docker compose ps router
+```
+
+Дождитесь `healthy` и проверьте доступ к известному устройству в нужной сети. При ошибке верните прежнее значение и повторите процедуру. Изменение `ROUTER_CIDR` не меняет сеть Docker.
+
+<a id="passwords"></a>
+### 10.3. Изменение паролей
+
+| Учётная запись | Порядок действий |
 |---|---|
-| `--skip-pull` | не выполнять `docker compose pull` |
-| `--render-vault` | пересоздать `vault-values.json` из `.env` |
-| `--skip-unicadmin` | не задавать пароли пользователей realm |
-| `--only=core` | только `pg`, `keycloak`, `vault` |
-| `--only=vault` | только загрузка Vault |
-| `--only=unicadmin` | только пароли пользователей |
-| `--only=stack` | только запуск полного стека |
-| `--only=check` | только проверки |
-| `-h`, `--help` | справка |
+| Администратор UnicNet | Смените пароль в Keycloak в realm `unicnet`. Проверьте вход в отдельном окне. Изменение `UNICNET_ADMIN_PASSWORD` в файле не сбрасывает пароль существующей записи |
+| Служебная запись Keycloak | Согласуйте смену пароля в `master`, обновите `KEYCLOAK_ADMIN_PASSWORD` и повторите запуск по разделу 8. Проверьте управление пользователями |
+| Пользователь PostgreSQL | В согласованное окно обслуживания остановите зависимые сервисы, смените пароль роли в PostgreSQL, обновите `POSTGRES_PASSWORD` и повторите раздел 8. У встроенного Keycloak общая БД с Vault |
 
-После успешной установки:
+Обновите защищённое хранилище паролей. Для смены служебных данных выполните повторную синхронизацию и перезапустите зависимые приложения по процедуре из следующего раздела.
 
-- UI: `http://<host>:8080/` — вход `unicadmin`, пароль в `.keycloak-passwords`.
-- Админка Keycloak: `http://<host>:8095` — учётка `KEYCLOAK_ADMIN` из `.env`.
+<a id="license"></a>
+### 10.4. Обновление лицензии и токена реестра
 
-## Ручная установка
-
-Если не используется полный `./install.sh`, выполните шаги по порядку.
-
-### 1. Подготовка
-
-Выполните [Подготовку окружения](#подготовка-окружения): заполните `.env.example`, создайте `.env`, выполните `docker login`.
-
-### 2. Создать `vault-values.json`
+После резервного копирования замените `UniCommLicenseData` в `.env`. Повторите раздел 8, проверьте журнал `vault-init` и в окно обслуживания перезапустите приложения, использующие настройки Vault.
 
 ```bash
-./install.sh --render-vault --only=vault --skip-pull
+docker compose restart logger router syslog backend frontend
+# Добавьте перезапуск только для активных дополнительных сервисов.
+# docker compose restart router-net2 router-net3
+docker compose ps -a
 ```
 
-Либо вручную скопируйте `vault-values.example.json` в `vault-values.json` и подставьте значения из `.env` (connection strings PostgreSQL, URL Keycloak, JWT лицензии, `ROUTER_CIDR`).
+Повторите вход и проверьте доступность модулей. Если токен изменился, скопируйте актуальный [registry-token.txt](registry-token.txt) из корня репозитория на сервер рядом с каталогом `deploy/` и повторите [вход в реестр](#registry).
+
+<a id="update"></a>
+### 10.5. Обновление системы
+
+При обновлении в рамках той же схемы размещения выполните следующие шаги.
+
+1. Сделайте согласованную резервную копию БД, данных Keycloak, постоянных томов, `.env`, сертификатов и применённого Compose. Для внешних служб согласуйте восстановление с их владельцами. Сохраните имя проекта из `docker compose ls`.
+2. Создайте новый рабочий каталог. Перенесите `.env` с действующими адресами, лицензией, паролями и ключами, включая `VAULT_KEY`, а также `certs/`. Укажите согласованные с поставщиком теги новых образов и сохраните прежнее имя проекта (`COMPOSE_PROJECT_NAME`), чтобы подключить существующие тома. Подготовьте образы по разделу 3.3.
+3. Скопируйте совместимый файл Compose для того же варианта в каталог установки, как в разделах 4–7. Если вы [добавляли Router для дополнительных подсетей](#add-router), перенесите свои блоки сервисов в новый Compose до запуска и сохраните профили в `.env`. Сверьте изменения до запуска. Перенос базы или realm на другой сервер требует отдельной миграции данных.
+4. Сверьте владельца и состав ключей с [настройками Vault](#vault). Выполните [запуск и проверку](#s8) из нового каталога, затем [приёмку](#s9). Сохраните исходные файлы и резервную копию до подтверждения результата.
+
+<a id="backup"></a>
+### 10.6. Резервное копирование
+
+До изменения конфигурации согласуйте окно обслуживания. Запишите имя проекта, список образов и томов. Выполняйте команды из рабочего каталога.
 
 ```bash
-chmod 600 vault-values.json
+docker compose ls
+docker compose config --images
+docker compose config --volumes
 ```
 
-### 3. Загрузить образы
+1. Ограничьте запись данных на время создания согласованной копии. Для внешних служб согласуйте резервное копирование с их администраторами.
+2. Сохраните базу PostgreSQL с ролями и правами. Для вариантов 1 и 3 ниже приведён пример логической копии встроенного PostgreSQL. Храните её в защищённом каталоге вне рабочей директории. Для вариантов 2 и 4 получите копию внешней базы у администратора.
+3. Сохраните тома `backend-keyring`, `frontend-keyring`, `frontend-settings` средствами резервного копирования при остановленных приложениях. При использовании снимка `postgres-data` обеспечьте согласованность PostgreSQL. Для внешнего Keycloak отдельно сохраните данные его хранилища.
+4. Включите в резервный комплект `.env`, `docker-compose.yml`, `certs/` и сведения о версиях образов. Зашифруйте копию и перенесите её на отдельное хранилище.
 
 ```bash
-docker compose --env-file .env -f compose.yml pull
+umask 077
+backup_dir=$(mktemp -d "$HOME/unicnet-backup.XXXXXXXX") &&
+  docker compose exec -T pg sh -c 'pg_dumpall -U "$POSTGRES_USER"' > "$backup_dir/cluster.sql" &&
+  test -s "$backup_dir/cluster.sql" &&
+  printf '%s\n' "$backup_dir/cluster.sql"
 ```
 
-### 4. Поднять базовые сервисы
+Если команда завершилась ошибкой, не используйте частичный дамп. Проверяйте восстановление на изолированном сервере.
+
+### 10.7. Восстановление
+
+1. Остановите запись в систему. Выберите комплект файлов, дамп и снимки томов за один момент времени.
+2. Восстановите рабочий каталог, права на `.env` и ключи, имя проекта и совместимые образы. До запуска приложений восстановите тома ключей и настроек.
+3. Восстановите БД и роли в чистом совместимом кластере. Для дампа `pg_dumpall` используйте psql с правами администратора. Предварительно проверьте конфликты имён ролей и баз. Для внешних PostgreSQL и Keycloak дождитесь подтверждения готовности от их администраторов.
+4. Проверьте владельца и ключи Vault. Запустите восстановленные версии командой `docker compose up -d --no-build --pull never --wait`. Сверьте журналы и состояние с разделом 8, затем проверьте вход, сохранённые устройства, права и поступление событий.
+
+<a id="s11"></a>
+## 11. Диагностика
 
 ```bash
-docker compose --env-file .env -f compose.yml up -d pg keycloak vault
+docker compose ps -a
+docker compose logs --tail=100 keycloak-init vault-init
+docker compose logs --tail=100 vault backend frontend nginx
 ```
 
-Дождаться готовности:
+Перед передачей журналов в поддержку скройте пароли, токены и лицензию.
 
-```bash
-curl -fsS http://127.0.0.1:8200/openapi/v1.json
-curl -fsS http://127.0.0.1:8095/realms/unicnet/.well-known/openid-configuration
-```
-
-### 5. Загрузить секреты в Vault
-
-```bash
-./bootstrap-vault.sh vault-values.json
-```
-
-Vault API для токенов сервисов возвращает JWT как `text/plain`. Не обрабатывайте такой ответ через `jq` без проверки формата.
-
-### 6. Задать пароли пользователей Keycloak
-
-```bash
-./install.sh --skip-pull --only=unicadmin
-```
-
-Скрипт читает пользователей из `keycloak-import/unicnet-realm.json`, назначает группы и сохраняет пароли в `.keycloak-passwords`.
-
-### 7. Запустить полный стек
-
-```bash
-docker compose --env-file .env -f compose.yml up -d --wait
-```
-
-### 8. Проверка
-
-```bash
-./install.sh --only=check
-```
-
-## Проверка после установки
-
-| Сервис | URL / проверка |
+| Симптом | Что проверить |
 |---|---|
-| Frontend | `http://<host>:8080/` |
-| Backend | `http://127.0.0.1:30111/health/ready` |
-| SysLog | `http://127.0.0.1:8001/health/live` |
-| Keycloak | `http://127.0.0.1:8095/realms/unicnet/.well-known/openid-configuration` |
-| Router | **не** вызывать `http://127.0.0.1:30115/health/ready` — HTTP healthcheck сбрасывает WSS-туннель Router |
+| В списке лишние или отсутствующие сервисы | Сверьте подкаталог в `deploy` с таблицей в разделе 1. Проверьте текущий каталог, содержимое `docker-compose.yml` и переменную `COMPOSE_FILE` |
+| Образ отсутствует локально | Сравните `docker compose config --images` с `docker image ls`. Повторите [загрузку из архива](#archive) или [скачивание из реестра](#images) |
+| `unauthorized` при скачивании | Повторите вход в `cr.yandex` под тем же пользователем Linux и проверьте доступ к перечисленным образам |
+| Дополнительный Router не запускается | Проверьте `COMPOSE_PROFILES` и соответствующий CIDR. Пустое значение и точное совпадение с `PRIMARY_CIDR` или `OTHER_CIDR` блокируют запуск. Корректность масок и отсутствие пересечения сетей проверьте самостоятельно |
+| Vault не готов | Проверьте доступность PostgreSQL, права на схемы, DNS-имя и доверие к цепочке сертификатов внутри контейнеров |
+| `vault-init` завершился с ошибкой | Проверьте лицензию, `VAULT_BOOTSTRAP_KEY`, `VAULT_JWT_SIGNING_KEY`, владельца и `ROUTER_CIDR` |
+| `keycloak-init` завершился с ошибкой | Проверьте доступ к `master`, права учётной записи, realm и клиент. Если имя занято пользователем без прямой роли `Admin`, выберите свободное имя. Установщик не повышает права существующей записи |
+| Доступен только демонстрационный режим | Проверьте срок действия лицензии, значение `UniCommLicenseData` и результат синхронизации. Выполните [обновление лицензии](#license) |
+| Пароль не подходит | Проверьте realm, состояние пользователя и обязательные действия в Keycloak. Для существующей записи используйте действующий пароль |
+| Нет событий SysLog | Проверьте адрес назначения, порт, протокол, правила сетевого экрана и журнал `docker compose logs --tail=100 syslog` |
+| Контейнеры работают, страница недоступна | Проверьте DNS, прокси браузера, доступ к 80/443 и адрес перенаправления в заголовке `Location`. Проверьте точное совпадение полного имени в `ROOT_URL`, DNS и сертификате |
 
-Проверить, что Frontend получил лицензию:
-
-```bash
-docker exec unicnet-frontend-1 printenv UniCommLicenseData | head -c 3
-# ожидается: eyJ
-```
-
-## Лицензия
-
-Лицензия — JWT в переменной `UNIC_LICENSE_DATA` в `.env`. Она передаётся в контейнеры Frontend, Backend и Router и дублируется в `vault-values.json`.
-
-Проверка JWT на сервере лицензий:
+Для проверки HTTPS без системного прокси и DNS подставьте своё имя и IP сервера. Команда сохраняет проверку сертификата.
 
 ```bash
-curl -fsS -H "Authorization: Bearer $UNIC_LICENSE_DATA" \
-  https://license.unic.chat/api/lic
+curl --noproxy '*' --resolve net.example.org:443:192.0.2.10 -I https://net.example.org/
 ```
 
-Ожидается HTTP 200.
-
-### Обновление лицензии
-
-1. Вписать новый JWT в `.env` (или в `.env.example`, затем `cp .env.example .env`).
-2. Пересоздать конфигурацию Vault и перезапустить приложения:
-
-```bash
-./install.sh --render-vault --skip-pull
-```
-
-Если в UI отображается «Отсутствует активная лицензия» при валидном JWT: сервер лицензий не знает id токена, или в JWT указаны только модули `uc.*` без полного набора для UnicNet.
-
-## Обновление образов
-
-1. Указать новый `UNICNET_IMAGE_TAG` (и при необходимости `PG_IMAGE_TAG`, `KEYCLOAK_IMAGE_TAG`) в `.env.example`.
-2. Скопировать в `.env`: `cp .env.example .env`.
-3. Запустить `./install.sh`.
-
-Откат — вернуть предыдущий тег и снова выполнить `./install.sh`. Данные PostgreSQL в volume `unicnet_postgres-data`; перед обновлением сделайте `pg_dump`.
-
-
+После исправления настроек повторите [раздел 8](#s8).

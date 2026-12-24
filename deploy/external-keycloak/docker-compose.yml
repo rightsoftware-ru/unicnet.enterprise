@@ -1,0 +1,513 @@
+name: unicnet
+
+x-vault-client-environment: &vault-client-environment
+  ASPNETCORE_ENVIRONMENT: Production
+  ASPNETCORE_HTTP_PORTS: 8080
+  UniCommLicenseData: &license ${UniCommLicenseData:?Set UniCommLicenseData}
+  Vault__Url: http://vault:8080/
+  Vault__Key: ${VAULT_KEY:-local}
+  Vault__Jwt__SigningKey: ${VAULT_JWT_SIGNING_KEY:?Set VAULT_JWT_SIGNING_KEY in .env}
+  Vault__Jwt__Issuer: ${VAULT_JWT_ISSUER:-UniComm PRO Software}
+  Vault__Jwt__Audience: ${VAULT_JWT_AUDIENCE:-Service}
+  Jwt__SigningKey: ${VAULT_JWT_SIGNING_KEY:?Set VAULT_JWT_SIGNING_KEY in .env}
+  Jwt__Issuer: ${VAULT_JWT_ISSUER:-UniComm PRO Software}
+  Jwt__Audience: ${VAULT_JWT_AUDIENCE:-Service}
+
+x-router: &router-common
+  image: ${UNICNET_IMAGE_REGISTRY:-cr.yandex/crptnd7s656clrgopoav/unic-net}/router:${APP_VERSION:?Set APP_VERSION in .env}
+  restart: unless-stopped
+  environment: *vault-client-environment
+  depends_on:
+    vault:
+      condition: service_healthy
+    keycloak-init:
+      condition: service_completed_successfully
+    logger:
+      condition: service_healthy
+  healthcheck:
+    test: ["CMD-SHELL", "pidof dotnet >/dev/null"]
+    interval: 15s
+    timeout: 5s
+    retries: 12
+  networks: [unicnet]
+
+x-router-subnet: &router-subnet
+  <<: *router-common
+  # Do not fall back to the primary subnet when a profile is missing its CIDR.
+  entrypoint:
+    - /bin/sh
+    - -ec
+    - |
+      : "$${Router__Cidr:?Set the CIDR for this Router profile}"
+      if [ "$$Router__Cidr" = "$$PRIMARY_CIDR" ] || [ "$$Router__Cidr" = "$$OTHER_CIDR" ]; then
+        echo "Each Router profile needs a distinct CIDR" >&2
+        exit 1
+      fi
+      exec dotnet UnicNet.Router.dll
+
+services:
+  pg:
+    image: cr.yandex/crptnd7s656clrgopoav/unic-net/pg:${PG_IMAGE_TAG:-18}
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      PGDATA: /var/lib/postgresql/18/docker
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    networks: [unicnet]
+
+  keycloak-init:
+    image: ${INIT_IMAGE:-cr.yandex/crptnd7s656clrgopoav/unic-net/python:3.13-alpine}
+    restart: "no"
+    environment:
+      KEYCLOAK_URL: ${KEYCLOAK_PUBLIC_URL:?Set KEYCLOAK_PUBLIC_URL}
+      UNICNET_ADMIN_USERNAME: ${UNICNET_ADMIN_USERNAME:-}
+      UNICNET_ADMIN_PASSWORD: ${UNICNET_ADMIN_PASSWORD:-}
+      KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN:?Set KEYCLOAK_ADMIN in .env}
+      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?Set KEYCLOAK_ADMIN_PASSWORD in .env}
+      KEYCLOAK_REALM_IMPORT_BASE64: ${KEYCLOAK_REALM_IMPORT_BASE64:?Set KEYCLOAK_REALM_IMPORT_BASE64 in .env}
+    command:
+      - python
+      - -c
+      - |
+        import base64
+        import json
+        import os
+        import time
+        import urllib.error
+        import urllib.parse
+        import urllib.request
+
+        base_url = os.environ["KEYCLOAK_URL"].rstrip("/")
+        token_data = urllib.parse.urlencode({
+            "client_id": "admin-cli",
+            "grant_type": "password",
+            "username": os.environ["KEYCLOAK_ADMIN"],
+            "password": os.environ["KEYCLOAK_ADMIN_PASSWORD"],
+        }).encode()
+        if not base_url.startswith("https://"):
+            raise ValueError("External Keycloak requires HTTPS")
+        token_url = f"{base_url}/realms/master/protocol/openid-connect/token"
+
+        for attempt in range(90):
+            try:
+                request = urllib.request.Request(token_url, data=token_data, method="POST")
+                with urllib.request.urlopen(request, timeout=10) as response:
+                    token = json.load(response)["access_token"]
+                break
+            except Exception:
+                if attempt == 89:
+                    raise
+                time.sleep(2)
+
+        realm = json.loads(base64.b64decode(
+            os.environ["KEYCLOAK_REALM_IMPORT_BASE64"], validate=True
+        ))
+        realm_name = realm.get("realm")
+        if not realm_name:
+            raise ValueError("Keycloak realm import has no 'realm' field")
+
+        headers = {"Authorization": f"Bearer {token}"}
+        realm_url = f"{base_url}/admin/realms/{urllib.parse.quote(realm_name, safe='')}"
+        # The external realm must be provisioned by its owner.
+        request = urllib.request.Request(realm_url + "/clients?clientId=FrontUiV2", headers=headers)
+        with urllib.request.urlopen(request, timeout=15) as response:
+            clients = json.load(response)
+        if not any(c.get("clientId") == "FrontUiV2" and c.get("enabled")
+                   and c.get("directAccessGrantsEnabled") for c in clients):
+            raise RuntimeError("Check external realm and FrontUiV2 direct access grants")
+
+        username = os.environ.get("UNICNET_ADMIN_USERNAME", "").strip()
+        password = os.environ.get("UNICNET_ADMIN_PASSWORD", "")
+        if not username and not password:
+            raise SystemExit(0)
+        if not username or not password:
+            raise ValueError("Both UNICNET_ADMIN_USERNAME and UNICNET_ADMIN_PASSWORD are required")
+
+        def admin_api(path, method="GET", body=None):
+            request = urllib.request.Request(
+                realm_url + path, method=method,
+                headers={**headers, "Content-Type": "application/json"},
+                data=json.dumps(body).encode() if body is not None else None,
+            )
+            with urllib.request.urlopen(request, timeout=30) as response:
+                if method == "GET":
+                    return json.load(response)
+                return response.headers.get("Location")
+
+        query = urllib.parse.urlencode({"username": username, "exact": "true"})
+        users = admin_api("/users?" + query)
+        if users:
+            # Never elevate an account registered by someone else or reset its password.
+            user_path = "/users/" + users[0]["id"]
+            roles = admin_api(user_path + "/role-mappings/realm")
+            if not any(role["name"] == "Admin" for role in roles):
+                raise RuntimeError("UnicNet username already taken by a non-admin account")
+            print("Keeping existing UnicNet administrator and password")
+            raise SystemExit(0)
+
+        # Existing realms skip the import and may lack the Admin realm role.
+        try:
+            role = admin_api("/roles/Admin")
+        except urllib.error.HTTPError as error:
+            if error.code != 404:
+                raise
+            admin_api("/roles", "POST", {"name": "Admin"})
+            role = admin_api("/roles/Admin")
+        groups = admin_api("/groups?search=Administrators&exact=true")
+        if not any(group["path"] == "/Administrators" for group in groups):
+            admin_api("/groups", "POST", {"name": "Administrators"})
+
+        location = admin_api("/users", "POST", {
+            "username": username, "enabled": True,
+            "firstName": "UnicNet", "lastName": "Administrator",
+            "email": username + "@example.invalid",
+            "groups": ["/Administrators"],
+            "credentials": [{"type": "password", "value": password, "temporary": False}],
+        })
+        user_id = location.rstrip("/").rsplit("/", 1)[-1]
+        admin_api("/users/" + user_id + "/role-mappings/realm", "POST", [role])
+        print("Created UnicNet administrator")
+    networks: [unicnet]
+
+  vault:
+    image: ${UNICNET_IMAGE_REGISTRY:-cr.yandex/crptnd7s656clrgopoav/unic-net}/vault:${APP_VERSION:?Set APP_VERSION in .env}
+    restart: unless-stopped
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_HTTP_PORTS: 8080
+      Storage__ConnectionString: Host=pg;Port=5432;Database=${POSTGRES_DB};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD};Application Name=Unic.Vault
+      UniCommLicenseData: *license
+      Storage__Schema: unicomm
+      Vault__Bootstrap__Enabled: "true"
+      Vault__Bootstrap__Key: &bootstrap-key ${VAULT_BOOTSTRAP_KEY:?Set VAULT_BOOTSTRAP_KEY}
+      Vault__Jwt__SigningKey: ${VAULT_JWT_SIGNING_KEY}
+      Vault__Jwt__Issuer: ${VAULT_JWT_ISSUER:-UniComm PRO Software}
+      Vault__Jwt__Audience: ${VAULT_JWT_AUDIENCE:-Service}
+      UseScalar: "true"
+    ports:
+      - "127.0.0.1:8200:8080"
+    depends_on:
+      pg:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/openapi/v1.json >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+    networks: [unicnet]
+
+  vault-init:
+    image: ${INIT_IMAGE:-cr.yandex/crptnd7s656clrgopoav/unic-net/python:3.13-alpine}
+    restart: "no"
+    environment:
+      VAULT_URL: http://vault:8080
+      VAULT_BOOTSTRAP_KEY: *bootstrap-key
+      VAULT_KEY: ${VAULT_KEY:-local}
+      KEYCLOAK_URL: ${KEYCLOAK_PUBLIC_URL:?Set KEYCLOAK_PUBLIC_URL}
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN:?Set KEYCLOAK_ADMIN in .env}
+      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?Set KEYCLOAK_ADMIN_PASSWORD in .env}
+      KEYCLOAK_REALM_IMPORT_BASE64: ${KEYCLOAK_REALM_IMPORT_BASE64:?Set KEYCLOAK_REALM_IMPORT_BASE64 in .env}
+      ROUTER_CIDR: ${ROUTER_CIDR:?Set ROUTER_CIDR in .env}
+      UniCommLicenseData: *license
+    command:
+      - python
+      - -c
+      - |
+        import base64
+        import hashlib
+        import json
+        import os
+        import urllib.error
+        import urllib.parse
+        import urllib.request
+
+        base_url = os.environ["VAULT_URL"].rstrip("/")
+        owner = os.environ["VAULT_KEY"]
+        realm = json.loads(base64.b64decode(
+            os.environ["KEYCLOAK_REALM_IMPORT_BASE64"], validate=True
+        ))
+        realm_name = realm.get("realm")
+        if not realm_name:
+            raise ValueError("Keycloak realm import has no 'realm' field")
+        license_data = os.environ["UniCommLicenseData"]
+        if not license_data.strip():
+            raise ValueError("UniCommLicenseData must not be empty")
+
+        postgres_connection = (
+            f"Host=pg;Port=5432;Database={os.environ['POSTGRES_DB']};"
+            f"Username={os.environ['POSTGRES_USER']};"
+            f"Password={os.environ['POSTGRES_PASSWORD']};"
+            "Application Name=UnicNet"
+        )
+        values = {
+            "Storage__ConnectionString": postgres_connection,
+            "Storage__Schema": "un",
+            "Logger__Url": "http://logger:8080/",
+            "SysLog__UseCache": "true",
+            "SysLog__FlushPeriodSeconds": "300",
+            "Backend__Url": "http://backend:8080/",
+            "SysLog__Url": "http://syslog:8080/",
+            "Router__Cidr": os.environ["ROUTER_CIDR"],
+            "Keycloak__Url": os.environ["KEYCLOAK_URL"].rstrip("/") + "/",
+            "Keycloak__ClientId": "FrontUiV2",
+            "Keycloak__Realm": realm_name,
+            "Keycloak__Admin__Username": os.environ["KEYCLOAK_ADMIN"],
+            "Keycloak__Admin__Password": os.environ["KEYCLOAK_ADMIN_PASSWORD"],
+            "UniCommLicenseData": license_data,
+            "UseScalar": "true",
+        }
+
+        query = urllib.parse.urlencode({"username": owner, "role": "Service"})
+        token_request = urllib.request.Request(
+            f"{base_url}/api/token/0f8e160416b94225a73f86ac23b9118b?{query}",
+            headers={"X-Vault-Bootstrap-Key": os.environ["VAULT_BOOTSTRAP_KEY"]},
+        )
+        try:
+            with urllib.request.urlopen(token_request, timeout=15) as response:
+                token_response = response.read().decode().strip()
+        except urllib.error.HTTPError as error:
+            reason = {
+                404: "check Vault__Bootstrap__Enabled and the Vault image version",
+                401: "check that Vault and vault-init share the same bootstrap key",
+                503: "check Vault__Bootstrap__Key (minimum 32 UTF-8 bytes)",
+            }.get(error.code, "check Vault logs")
+            raise RuntimeError(f"Vault token request failed: HTTP {error.code}, {reason}") from error
+        if not token_response:
+            raise ValueError(f"Vault returned an empty token for '{owner}'")
+        try:
+            token = json.loads(token_response)
+        except json.JSONDecodeError:
+            token = token_response
+        if not isinstance(token, str) or not token:
+            raise ValueError(f"Vault returned an invalid token for '{owner}'")
+
+        headers = {"Authorization": f"Bearer {token}"}
+        request = urllib.request.Request(f"{base_url}/api/Secrets/names", headers=headers)
+        with urllib.request.urlopen(request, timeout=30) as response:
+            existing = json.load(response)
+
+        def secret_type(name):
+            if "ConnectionString" in name or "PostgresCS" in name:
+                return "ConnectionString"
+            if name.endswith(("Url", "URL")):
+                return "URL"
+            if any(part in name for part in ("Password", "SigningKey", "License", "Secret")):
+                return "Password"
+            return "ApiKey"
+
+        headers["Content-Type"] = "application/json"
+        for name, value in values.items():
+            if not isinstance(name, str) or not isinstance(value, str):
+                raise ValueError("Vault secret names and values must be strings")
+            secret_id = existing.get(name)
+            payload = {
+                "id": secret_id or "bootstrap-" + hashlib.sha256(
+                    f"{owner}\0{name}".encode()
+                ).hexdigest(),
+                "name": name,
+                "type": secret_type(name),
+                "data": value,
+                "metadata": {},
+                "tags": ["configuration"],
+            }
+            url = f"{base_url}/api/Secrets"
+            method = "POST"
+            if secret_id:
+                url += "/" + urllib.parse.quote(secret_id, safe="")
+                method = "PUT"
+            request = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode(),
+                headers=headers,
+                method=method,
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=30):
+                    pass
+            except urllib.error.HTTPError as error:
+                details = error.read().decode(errors="replace")
+                raise RuntimeError(
+                    f"Vault upsert failed for '{name}': HTTP {error.code}: {details}"
+                ) from error
+
+        # Assistant settings belong to the application, not the bootstrap configuration.
+        stale_names = sorted(set(existing) - set(values) - {"AssistantActiveSettingsV1"})
+        for name in stale_names:
+            secret_id = existing[name]
+            request = urllib.request.Request(
+                f"{base_url}/api/Secrets/{urllib.parse.quote(secret_id, safe='')}",
+                headers={"Authorization": f"Bearer {token}"},
+                method="DELETE",
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=30):
+                    pass
+            except urllib.error.HTTPError as error:
+                details = error.read().decode(errors="replace")
+                raise RuntimeError(
+                    f"Vault cleanup failed for '{name}': HTTP {error.code}: {details}"
+                ) from error
+        print(
+            f"Vault configuration for '{owner}' is synchronized "
+            f"({len(values)} values, {len(stale_names)} stale removed)"
+        )
+    depends_on:
+      vault:
+        condition: service_healthy
+    networks: [unicnet]
+
+  logger:
+    image: ${UNICNET_IMAGE_REGISTRY:-cr.yandex/crptnd7s656clrgopoav/unic-net}/logger:${APP_VERSION:?Set APP_VERSION in .env}
+    restart: unless-stopped
+    environment:
+      <<: *vault-client-environment
+      Logger__Jwt__SigningKey: ${VAULT_JWT_SIGNING_KEY}
+      Logger__Jwt__Issuer: ${VAULT_JWT_ISSUER}
+      Logger__Jwt__Audience: ${VAULT_JWT_AUDIENCE}
+    ports:
+      - "8082:8080"
+    depends_on:
+      vault-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "pidof dotnet >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+    networks: [unicnet]
+
+  router:
+    <<: *router-common
+    deploy:
+      replicas: ${ROUTER_REPLICAS:-1}
+
+  router-net2:
+    <<: *router-subnet
+    profiles: [router2]
+    environment:
+      <<: *vault-client-environment
+      Router__Cidr: ${ROUTER_CIDR_2:-}
+      PRIMARY_CIDR: ${ROUTER_CIDR}
+      OTHER_CIDR: ${ROUTER_CIDR_3:-}
+
+  router-net3:
+    <<: *router-subnet
+    profiles: [router3]
+    environment:
+      <<: *vault-client-environment
+      Router__Cidr: ${ROUTER_CIDR_3:-}
+      PRIMARY_CIDR: ${ROUTER_CIDR}
+      OTHER_CIDR: ${ROUTER_CIDR_2:-}
+
+  syslog:
+    image: ${UNICNET_IMAGE_REGISTRY:-cr.yandex/crptnd7s656clrgopoav/unic-net}/syslog:${APP_VERSION:?Set APP_VERSION in .env}
+    restart: unless-stopped
+    environment: *vault-client-environment
+    ports:
+      - "8001:8080"
+      - "514:514/udp"
+      - "601:601"
+      - "601:601/udp"
+      - "6514:6514"
+    depends_on:
+      vault:
+        condition: service_healthy
+      logger:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pidof dotnet >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+    networks: [unicnet]
+
+  backend:
+    image: ${UNICNET_IMAGE_REGISTRY:-cr.yandex/crptnd7s656clrgopoav/unic-net}/backend:${APP_VERSION:?Set APP_VERSION in .env}
+    restart: unless-stopped
+    environment:
+      <<: *vault-client-environment
+      Vault__Key: ${BACKEND_VAULT_KEY:-${VAULT_KEY:-local}}
+    volumes:
+      - backend-keyring:/app/keyring
+    ports:
+      - "30111:8080"
+    depends_on:
+      vault:
+        condition: service_healthy
+      logger:
+        condition: service_healthy
+      router:
+        condition: service_healthy
+      syslog:
+        condition: service_healthy
+      keycloak-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "pidof dotnet >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 18
+    networks: [unicnet]
+
+  frontend:
+    image: ${UNICNET_IMAGE_REGISTRY:-cr.yandex/crptnd7s656clrgopoav/unic-net}/frontend:${APP_VERSION:?Set APP_VERSION in .env}
+    restart: unless-stopped
+    environment:
+      <<: *vault-client-environment
+      ASPNETCORE_FORWARDEDHEADERS_ENABLED: "true"
+      api.vault.name: ${VAULT_KEY:-local}
+    volumes:
+      - frontend-keyring:/app/keyring
+      - frontend-settings:/app/settings
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pidof dotnet >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 18
+    networks: [unicnet]
+
+  nginx:
+    image: ${UNICNET_IMAGE_REGISTRY:-cr.yandex/crptnd7s656clrgopoav/unic-net}/nginx:${APP_VERSION:?Set APP_VERSION in .env}
+    restart: unless-stopped
+    environment:
+      ROOT_URL: ${ROOT_URL:-http://localhost}
+    volumes:
+      - ./certs:/certs:ro
+    ports:
+      - "80:80"
+      - "443:443"
+    depends_on:
+      frontend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    networks: [unicnet]
+
+networks:
+  unicnet:
+    name: ${COMPOSE_PROJECT_NAME}_network
+
+volumes:
+  backend-keyring:
+  frontend-keyring:
+  frontend-settings:
+  postgres-data:
