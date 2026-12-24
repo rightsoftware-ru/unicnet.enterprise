@@ -16,7 +16,7 @@
 
 ## Руководство пользователя
 
-[Скачать PDF](docs/User.Guide.UnicNet.pdf) · [Скачать DOCX](docs/User.Guide.UnicNet.docx)
+[Скачать PDF](docs/Product.Guide.UnicNet.v2.1.pdf) · [Скачать DOCX](docs/Product.Guide.UnicNet.v2.1.docx)
 
 ## Возможности UnicNet
 
