@@ -14,7 +14,7 @@ x-vault-client-environment: &vault-client-environment
   Jwt__Audience: ${VAULT_JWT_AUDIENCE:-Service}
 
 x-router: &router-common
-  image: ${UNICNET_IMAGE_REGISTRY:-cr.yandex/crptnd7s656clrgopoav/unic-net}/router:${APP_VERSION:?Set APP_VERSION in .env}
+  image: ${UNICNET_IMAGE_REGISTRY:-cr.yandex/crptnd7s656clrgopoav/unic-net}/router:${ROUTER_IMAGE_VERSION:?Set ROUTER_IMAGE_VERSION in .env}
   restart: unless-stopped
   environment: *vault-client-environment
   depends_on:
@@ -211,7 +211,7 @@ services:
     networks: [unicnet]
 
   vault:
-    image: ${UNICNET_IMAGE_REGISTRY:-cr.yandex/crptnd7s656clrgopoav/unic-net}/vault:${APP_VERSION:?Set APP_VERSION in .env}
+    image: ${UNICNET_IMAGE_REGISTRY:-cr.yandex/crptnd7s656clrgopoav/unic-net}/vault:${VAULT_IMAGE_VERSION:?Set VAULT_IMAGE_VERSION in .env}
     restart: unless-stopped
     environment:
       ASPNETCORE_ENVIRONMENT: Production
@@ -400,7 +400,7 @@ services:
     networks: [unicnet]
 
   logger:
-    image: ${UNICNET_IMAGE_REGISTRY:-cr.yandex/crptnd7s656clrgopoav/unic-net}/logger:${APP_VERSION:?Set APP_VERSION in .env}
+    image: ${UNICNET_IMAGE_REGISTRY:-cr.yandex/crptnd7s656clrgopoav/unic-net}/logger:${LOGGER_IMAGE_VERSION:?Set LOGGER_IMAGE_VERSION in .env}
     restart: unless-stopped
     environment:
       <<: *vault-client-environment
@@ -443,7 +443,7 @@ services:
       OTHER_CIDR: ${ROUTER_CIDR_2:-}
 
   syslog:
-    image: ${UNICNET_IMAGE_REGISTRY:-cr.yandex/crptnd7s656clrgopoav/unic-net}/syslog:${APP_VERSION:?Set APP_VERSION in .env}
+    image: ${UNICNET_IMAGE_REGISTRY:-cr.yandex/crptnd7s656clrgopoav/unic-net}/syslog:${SYSLOG_IMAGE_VERSION:?Set SYSLOG_IMAGE_VERSION in .env}
     restart: unless-stopped
     environment: *vault-client-environment
     ports:
@@ -465,7 +465,7 @@ services:
     networks: [unicnet]
 
   backend:
-    image: ${UNICNET_IMAGE_REGISTRY:-cr.yandex/crptnd7s656clrgopoav/unic-net}/backend:${APP_VERSION:?Set APP_VERSION in .env}
+    image: ${UNICNET_IMAGE_REGISTRY:-cr.yandex/crptnd7s656clrgopoav/unic-net}/backend:${BACKEND_IMAGE_VERSION:?Set BACKEND_IMAGE_VERSION in .env}
     restart: unless-stopped
     environment:
       <<: *vault-client-environment
@@ -495,7 +495,7 @@ services:
     networks: [unicnet]
 
   frontend:
-    image: ${UNICNET_IMAGE_REGISTRY:-cr.yandex/crptnd7s656clrgopoav/unic-net}/frontend:${APP_VERSION:?Set APP_VERSION in .env}
+    image: ${UNICNET_IMAGE_REGISTRY:-cr.yandex/crptnd7s656clrgopoav/unic-net}/frontend:${FRONTEND_IMAGE_VERSION:?Set FRONTEND_IMAGE_VERSION in .env}
     restart: unless-stopped
     environment:
       <<: *vault-client-environment
@@ -517,7 +517,7 @@ services:
     networks: [unicnet]
 
   nginx:
-    image: ${UNICNET_IMAGE_REGISTRY:-cr.yandex/crptnd7s656clrgopoav/unic-net}/nginx:${APP_VERSION:?Set APP_VERSION in .env}
+    image: ${UNICNET_IMAGE_REGISTRY:-cr.yandex/crptnd7s656clrgopoav/unic-net}/nginx:${NGINX_IMAGE_VERSION:?Set NGINX_IMAGE_VERSION in .env}
     restart: unless-stopped
     environment:
       ROOT_URL: ${ROOT_URL:-http://localhost}
