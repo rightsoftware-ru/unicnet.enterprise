@@ -16,7 +16,7 @@
 
 ## Руководство пользователя
 
-[Читать руководство](User%20guide.md) · [Читать руководство](User%20guide.md) · [Скачать PDF](docs/user%20guide.pdf) · [Скачать DOCX](docs/user%20guide.docx)
+ [Читать руководство](User%20guide.md) · [Скачать PDF](docs/user%20guide.pdf) · [Скачать DOCX](docs/user%20guide.docx)
 
 ## Возможности UnicNet
 
